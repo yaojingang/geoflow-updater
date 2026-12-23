@@ -106,7 +106,10 @@ func (service *Service) Preflight(ctx context.Context, instanceID string, releas
 	if !updatePreflightReportAllowed(report) {
 		return fmt.Errorf("current deployment diagnostics returned %s", report.Status)
 	}
-	return nil
+	if err := checkUpgradeSettings(config, release); err != nil {
+		return err
+	}
+	return service.checkSiteData(ctx, config, release)
 }
 
 func (service *Service) validateEnrolledConversion(config instance.Config, release managed.Release) error {
@@ -283,7 +286,7 @@ func (service *Service) quiesce(ctx context.Context, instanceID string, config i
 		if err := service.drainBackground(drainCtx, slot); err != nil {
 			return err
 		}
-		if err := service.drainServices(drainCtx, slot, "reverb", "web", "app"); err != nil {
+		if err := service.drainRequestServices(drainCtx, slot, "reverb", "web", "app"); err != nil {
 			return err
 		}
 	}

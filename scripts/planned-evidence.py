@@ -15,7 +15,7 @@ CONTAINER_CHECKS = {'signed-image-identity', 'fresh-migrations', 'first-install'
                     'real-ingress-switch-and-stream'}
 HELD_CHECKS = {'protocol-5-redis-quarantined', 'protocol-5-background-held',
                'protocol-5-credentials-invalidated', 'protocol-5-read-only', 'protocol-5-hold-after-restart'}
-LEGACY_CHECKS = {'native-candidate-install', 'legacy-enrollment', 'official-310-baseline', 'session-login'}
+LEGACY_CHECKS = {'native-candidate-install', 'legacy-enrollment', 'official-signed-baseline', 'session-login'}
 PRE_CHECKPOINT = {'retain-assets', 'quiesce', 'scheduler-freeze', 'backup'}
 POST_CHECKPOINT = {'upgrade', 'layout', 'candidate', 'switch', 'workers', 'observe', 'recovery-backoff'}
 CRASH_CHECKS = LEGACY_CHECKS | HELD_CHECKS | {'maintenance-interruption-held', 'explicit-data-restore'}

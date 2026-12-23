@@ -24,7 +24,7 @@ Candidate builds push run-specific images and sign an isolated TUF repository. P
 |---|---|
 | Native execution | Linux amd64 on an amd64 VM; Linux arm64 on an arm64 VM; verified archive hashes and candidate identity |
 | Application contract | Fresh migrations, initial administrator setup, backfills, readiness, caches, repeated installation, real ingress switch and streaming |
-| Existing managed site | Enroll the official Core 3.1.0 sequence-3 image, run the signed maintenance upgrade with the exact migration set, convert to two application slots, and verify re-login after the recovery-epoch requirement takes effect |
+| Existing managed site | Enroll the official image of the currently published Core release, run the signed maintenance upgrade with the exact migration set, convert to two application slots, and require a new login. Confirm that every candidate service runs, that the application owns all of its storage files, and that the public ingress hides internal AI workspace callbacks |
 | Current-version enrollment | Start the exact signed candidate as an unmanaged site, enroll it and convert at the same sequence, reject a duplicate conversion, restore the original layout and enrollment identity, then confirm conversion remains blocked while recovery is held |
 | Complete restoration | Change protected data after backup, restore PostgreSQL, Redis, storage, environment, version, instance, release and Compose files, and compare migration history. Verify old credentials fail, fresh credentials can read, business writes are rejected, and queued work stays quarantined |
 | Interrupted upgrade | Use a fresh VM per case. Kill the installed updater at retain-assets, quiesce, scheduler freeze, backup, upgrade, layout, candidate, switch, workers and observe. Check that it holds the interrupted operation, then authorize and verify a full restore |
@@ -46,7 +46,7 @@ This covers enrollment of the currently signed application version. The separate
 
 ## Recovery boundary
 
-The upgrade and crash scenarios verify the official signed Core 3.1.0 source commit and application image, with 152 migrations in the source database. The signed target plan determines the exact pending migration set. The success scenario performs the maintenance upgrade and restores its update checkpoint. The enrollment scenario additionally restores the current candidate's own data and layout.
+The upgrade and crash scenarios start from the release that `tuf/repository` currently publishes. They verify its signed source commit and application image, and require the source database to contain exactly the migrations in its signed plan. `LEGACY_BASELINE` in `planned-host-rehearsal.py` records that identity. Update it after each publication; a unit test fails while the two differ. The signed target plan determines the exact pending migration set. The success scenario performs the maintenance upgrade and restores its update checkpoint. The enrollment scenario additionally restores the current candidate's own data and layout.
 
 Each interruption runs from its own pristine installed host. On restart, an interrupted maintenance upgrade without a durable resume boundary must stay `recovery_required` under the original operation and checkpoint identity. The rehearsal checks that unrelated update and backup requests fail, changed data remains in place, the host recovery epoch stays unchanged, and PostgreSQL restoration has not run.
 

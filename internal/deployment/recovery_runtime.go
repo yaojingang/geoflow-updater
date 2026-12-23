@@ -68,7 +68,7 @@ func (service *Service) runtimeArguments(config instance.Config) ([]string, erro
 			return nil, errors.New("invalid recovery runtime service")
 		}
 		switch name {
-		case "postgres", "redis", "web", "edge":
+		case "postgres", "redis", "web", "edge", harnessService:
 			continue
 		}
 		services[name] = map[string]any{

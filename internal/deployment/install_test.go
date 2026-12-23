@@ -104,7 +104,8 @@ func testInstallRetry(t *testing.T, fault string) {
 		}
 		return nil
 	})
-	noChown := func(string, int, int) error { return nil }
+	owners := map[string]int{}
+	noChown := func(path string, uid, _ int) error { owners[path] = uid; return nil }
 	service := Service{StateDir: state, Runner: runner, Releases: releaseResolverFunc(func(context.Context) (managed.Release, error) { return release, nil }), Provisioner: enrollment.Service{StateDir: state, Chown: noChown}, Chown: noChown}
 	request := InstallRequest{InstanceID: "primary", Root: root, URL: "https://example.test"}
 	if fault != "none" {
@@ -112,12 +113,12 @@ func testInstallRetry(t *testing.T, fault string) {
 		if fault == "seed-admin" {
 			// The runner simulates geoflow:install skipping seeders after a partial first run.
 		} else if fault == "site-files" {
-			service.Chown = func(string, int, int) error {
+			service.Chown = func(path string, uid, gid int) error {
 				if !injected {
 					injected = true
 					return errors.New("injected site file interruption")
 				}
-				return nil
+				return noChown(path, uid, gid)
 			}
 		} else {
 			original := service.Provisioner
@@ -154,6 +155,14 @@ func testInstallRetry(t *testing.T, fault string) {
 	}
 	if result.Instance.ActiveSlot != "blue" || result.Instance.ReleaseSequence != release.Sequence {
 		t.Fatalf("wrong installation identity: %+v", result.Instance)
+	}
+	if e := filepath.WalkDir(filepath.Join(root, "storage"), func(path string, _ os.DirEntry, err error) error {
+		if err == nil && owners[path] != 33 {
+			t.Errorf("the application does not own %s", strings.TrimPrefix(path, root))
+		}
+		return err
+	}); e != nil {
+		t.Fatal(e)
 	}
 	password, e := os.ReadFile(result.CredentialsFile)
 	if e != nil {

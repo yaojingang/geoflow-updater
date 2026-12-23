@@ -30,7 +30,7 @@ class PlannedRecoveryAcceptanceTests(unittest.TestCase):
         rehearsal = host.Rehearsal.__new__(host.Rehearsal)
         rehearsal.args = SimpleNamespace(scenario=scenario)
         rehearsal.candidate = Path('/candidate')
-        rehearsal.manifest = {'release_sequence': 4}
+        rehearsal.manifest = {'release_sequence': host.LEGACY_BASELINE['release_sequence'] + 1}
         return rehearsal
 
     def test_pg_restore_audit_records_blocked_and_permitted_attempts(self):
@@ -81,15 +81,14 @@ class PlannedRecoveryAcceptanceTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, 'repeated or changed generation'):
                         rehearsal.verify_after_restart()
 
-    def test_official_schema_three_310_baseline_reaches_runtime(self):
+    def test_published_release_is_the_upgrade_baseline(self):
+        published = host.read_json(host.target(host.REPO / 'tuf/repository', 'releases/current.json'))
+        self.assertEqual(host.LEGACY_BASELINE, {key: published[key] for key in host.LEGACY_BASELINE})
+
+    def test_official_signed_baseline_reaches_runtime(self):
         rehearsal = self.rehearsal()
         rehearsal.repository = Mock(side_effect=ReachedSignedBaseline)
-        baseline = {
-            'schema_version': 3, 'minimum_updater_protocol': 3, 'release_sequence': 3, 'version': '3.1.0',
-            'source_commit': '6c963783bbf49f0b5ec9d0121a924ee54005b60d',
-            'app_image': 'ghcr.io/yaojingang/geoflow-app@sha256:94c01bfd52941cf48ad9693fce30fc571c29353189fb5e128d0e0752daa36448',
-            'upgrade_plan_target': 'releases/3.1.0/upgrade-plan.json',
-        }
+        baseline = dict(host.LEGACY_BASELINE)
         with tempfile.TemporaryDirectory() as directory:
             manifest = Path(directory) / 'current.json'
             manifest.write_text(json.dumps(baseline))
@@ -97,7 +96,7 @@ class PlannedRecoveryAcceptanceTests(unittest.TestCase):
                 with self.assertRaises(ReachedSignedBaseline):
                     rehearsal.legacy()
                 manifest.write_text(json.dumps({**baseline, 'source_commit': 'f' * 40}))
-                with self.assertRaisesRegex(RuntimeError, 'official Core 3.1.0'):
+                with self.assertRaisesRegex(RuntimeError, 'official signed Core baseline'):
                     rehearsal.legacy()
         rehearsal.repository.assert_called_once()
 
@@ -217,7 +216,8 @@ class PlannedRecoveryAcceptanceTests(unittest.TestCase):
                 files[name] = {'size': len(name), 'sha256': host.sha(path)}
             rehearsal.baseline_hashes = {str(path): files[name]['sha256'] for name, path in paths.items()}
             (backup / 'manifest.json').write_text(json.dumps({'schema_version': 1, 'id': point, 'instance_id': 'primary',
-                'root': str(root), 'reason': 'manual-backup', 'release_sequence': 3, 'version': '3.1.0',
+                'root': str(root), 'reason': 'manual-backup',
+                'release_sequence': host.LEGACY_BASELINE['release_sequence'], 'version': host.LEGACY_BASELINE['version'],
                 'deployment': {}, 'files': files}))
             with patch.multiple(host, ROOT=root, INSTANCE=state, BACKUPS=backups):
                 rehearsal.verify_legacy_point(point, 'manual-backup')
@@ -304,7 +304,8 @@ class PlannedRecoveryAcceptanceTests(unittest.TestCase):
         rehearsal.assert_background_held(state)
         rehearsal.public_health.assert_called_once_with()
         rehearsal.api.assert_called_once_with('GET', 'capabilities', protocol=2)
-        for role in ['queue', 'ai-optimization-queue', 'scheduler', 'reverb']:
+        for role in ['queue', 'ai-optimization-queue', 'generation-queue', 'ai-quality-deadlines-queue', 'harness',
+                     'scheduler', 'reverb']:
             with self.subTest(role=role):
                 rehearsal.run.return_value = 'app\nweb\npostgres\nredis\n' + role
                 with self.assertRaisesRegex(RuntimeError, 'reopened background services'):
@@ -312,6 +313,23 @@ class PlannedRecoveryAcceptanceTests(unittest.TestCase):
         rehearsal.api.return_value = {**caps, 'actions': ['update', 'restore']}
         with self.assertRaisesRegex(RuntimeError, 'did not expose the held recovery boundary'):
             rehearsal.assert_background_held(state)
+
+    def test_upgraded_site_runs_every_service_owns_its_storage_and_hides_internal_callbacks(self):
+        def check(roles=host.BACKGROUND_ROLES, foreign='', code=404):
+            rehearsal = self.rehearsal()
+            rehearsal.container = Mock(return_value='app')
+            rehearsal.run = Mock(side_effect=lambda *args, **_: '\n'.join(roles) if 'ps' in args else foreign)
+            error = host.urllib.error.HTTPError('http://localhost', code, '', {}, None)
+            with patch.object(host.urllib.request, 'urlopen', side_effect=error) as opened:
+                rehearsal.verify_candidate_services()
+            return [call.args[0] for call in opened.call_args_list]
+        self.assertEqual([url.removeprefix(host.PUBLIC_URL) for url in check()],
+                         ['/internal/ai-harness/sessions', '/index.php/internal/ai-harness/sessions'])
+        for failure, message in [({'roles': host.BACKGROUND_ROLES - {'generation-queue'}}, 'generation-queue'),
+                                 ({'foreign': 'storage/logs/laravel.log'}, 'does not own its storage'),
+                                 ({'code': 401}, 'reachable through the public ingress')]:
+            with self.subTest(message=message), self.assertRaisesRegex(RuntimeError, message):
+                check(**failure)
 
 
 if __name__ == '__main__':

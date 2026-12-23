@@ -159,6 +159,10 @@ func (service *Service) resumeRecovered(ctx context.Context, config instance.Con
 	if err := service.startServices(ctx, infrastructureConfig(config), "postgres", "redis"); err != nil {
 		return err
 	}
+	// A recovery point brings back the ownership it was created with.
+	if err := service.ownStorage(ctx, config); err != nil {
+		return err
+	}
 	transaction := *a.State.TransactionID
 	if a.State.Phase == "validating" {
 		var verified recoveryReport
