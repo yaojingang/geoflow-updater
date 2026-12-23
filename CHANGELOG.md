@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A site returns to normal service by itself when an upgrade fails before traffic moves. The updater restored the data before as well, but left the site read-only, and it could not be upgraded again.
+- `geoflow-updater reopen --dry-run` and `geoflow-updater reopen --plan-sha256` reopen a restored site that ran after its recovery point. The preview lists the unfinished work; applying it pauses tasks and stops old deliveries so that nothing is published twice. See [Reopening a restored site](docs/reopen-after-restore_en.md). Sites that an earlier version left read-only use the same command. A rollback of an interrupted upgrade reopens the site by itself only when its stopped containers prove that it never ran in between.
+
+### Fixed
+
+- The updater no longer replaces the recovery state file when its content is the same. The application could read it at that moment, report the recovery state as unavailable, restart a worker once or answer a request with 503.
+
+### Changed
+
+- Host acceptance adds a `failed-upgrade` scenario, and requires every restored site to accept writes and run its background work again. The installed-host scope name in the evidence changed accordingly.
+
 ## 0.6.0 (unreleased)
 
 Paired with GEOFlow 3.3.1, release sequence 5. The updater protocol stays at 5.

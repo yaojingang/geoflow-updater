@@ -43,7 +43,7 @@ For sites that GEOFlow Updater already manages. The paired release is Core `3.3.
 
 ## Rejected previews
 
-If a step fails after a maintenance upgrade has created its recovery point, the updater restores the data but leaves the site **read-only with background work held**, and the site cannot be upgraded again from that state. See the [recovery contract](recovery-contract.md). The problems below must therefore be solved before the site stops.
+If a step fails after a maintenance upgrade has created its recovery point, the updater restores the data. Updater 0.6.0 then leaves the site **read-only with background work held**, and the site cannot be upgraded again from that state. Later versions return the site to normal service, but the maintenance window is still lost. Solve the problems below before the site stops.
 
 Run the `php artisan` commands in this section inside the app container:
 
@@ -90,5 +90,5 @@ This corresponds to `security_audit`. The preview lists the codes and counts. Ru
 ## If the upgrade fails
 
 - Before the site stops: the site keeps running the old version. Solve the problem and preview again.
-- After the recovery point exists and before traffic moves: the updater restores the data, and the site is read-only with background work held. Keep the site as it is, save the output of `sudo journalctl -u geoflow-updater`, and work through the [recovery contract](recovery-contract.md) before taking further action.
-- After traffic moves: the updater does not overwrite data on its own. Restoring needs a separate authorization.
+- After the recovery point exists and before traffic moves: the updater restores the data. Save the output of `sudo journalctl -u geoflow-updater` first. Updater 0.6.0 leaves the site read-only; after installing a later version you can [reopen it](reopen-after-restore_en.md). Later versions return the site to normal service, so you can solve the problem and preview again.
+- After traffic moves: the updater does not overwrite data on its own. Restoring needs a separate authorization. The restored site is read-only until a host administrator [reopens it](reopen-after-restore_en.md).

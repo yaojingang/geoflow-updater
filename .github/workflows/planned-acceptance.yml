@@ -131,6 +131,7 @@ jobs:
         platform: [linux-amd64, linux-arm64]
         scenario:
           - upgrade
+          - failed-upgrade
           - install
           - online
           - enrollment
@@ -174,7 +175,7 @@ jobs:
         env:
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
           PLATFORM: ${{ matrix.platform }}
-          MODE: ${{ startsWith(matrix.scenario, 'crash-') && 'upgrade' || matrix.scenario }}
+          MODE: ${{ (startsWith(matrix.scenario, 'crash-') || matrix.scenario == 'failed-upgrade') && 'upgrade' || matrix.scenario }}
           SCENARIO: ${{ matrix.scenario }}
         run: |
           install -d -m 0700 "$GITHUB_WORKSPACE/rehearsal/host-evidence"

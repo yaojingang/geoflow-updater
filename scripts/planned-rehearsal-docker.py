@@ -48,6 +48,9 @@ def main():
                 return result.returncode
         with MARKER.open('x') as marker:
             json.dump({'stage': fault['stage'], 'after': fault.get('after', False)}, marker)
+        if fault.get('fail'):
+            print('planned rehearsal intentionally failed ' + fault['stage'], file=sys.stderr)
+            return 97
         while FAULT.exists():
             time.sleep(1)
         if fault.get('after'):

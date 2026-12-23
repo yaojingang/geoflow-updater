@@ -20,6 +20,10 @@ geoflow-updater switch-back --instance primary
 
 # 指定完整恢复点的数据恢复
 geoflow-updater rollback --instance primary --recovery-point <point_id>
+
+# 恢复后站点仍为只读时：先预览，再按摘要确认
+geoflow-updater reopen --instance primary --dry-run
+geoflow-updater reopen --instance primary --plan-sha256 <plan_sha256>
 ```
 
 Updater `0.6.0` 配套 GEOFlow `3.3.1`，发布序列为 `5`。已受管的 3.2.1 站点先安装 Updater 0.6.0，再确认维护计划，步骤见[受管站点升级到 3.3.1](upgrade-3.3.1.md)。未受管站点先按 [3.3.1 升级说明](https://github.com/yaojingang/GEOFlow/blob/main/docs/deployment/GEOFLOW_V3_3_1_UPGRADE.md)维护升级至当前签名发布匹配的 Core 版本，再运行 `enroll --instance-id primary --instance-root /opt/geoflow`。
@@ -33,6 +37,8 @@ Updater `0.6.0` 配套 GEOFlow `3.3.1`，发布序列为 `5`。已受管的 3.2.
 在线更新要求签名计划声明允许来源与数据库、队列、缓存、存储兼容性。默认计划为 maintenance。在线失败执行应用切回并保留新写入；开放流量后需要恢复数据时，通过单独的数据恢复操作处理。在线数据库快照仅覆盖 PostgreSQL，完整恢复点在维护停写阶段创建。
 
 恢复服务之前，updater 先持久记录可能重新接受业务写入的边界。恢复服务或验收失败后，有新版明确边界记录的操作会自动重试服务恢复和验收；再次覆盖数据需要发起新的 `rollback --recovery-point` 操作。旧操作即使已有 resume/verify 记录，也可能曾再次回灌并中途崩溃，实例保留 `recovery_required`，由主机管理员核对数据及恢复点后启动明确恢复。此规则同时覆盖手工恢复、维护升级的失败恢复和蓝绿源版本恢复。在线应用切回继续保留当前数据。
+
+数据恢复完成后，如果能证明恢复点之后站点没有运行过，updater 自动恢复正常运行；否则站点保持只读，由主机管理员预览并确认后恢复，见[恢复后的站点怎样重新开放](reopen-after-restore.md)。
 
 宿主机预检最多 25 分钟；管理后台通过实例 token、分操作授权码和预检摘要调用受限 socket API。网站的应用回切与数据恢复使用不同授权范围。
 

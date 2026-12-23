@@ -264,6 +264,14 @@ func (service *Service) restoreBeforeTraffic(ctx context.Context, tx *releaseTra
 	if tx.TrafficOpened {
 		return errors.New("traffic may have resumed; start a new explicit data recovery")
 	}
+	// The update removes source containers itself, so only a start that is visible
+	// counts here. The site then stays held after its data is restored.
+	if !tx.SourceReopened && service.inspectSource(ctx, tx) == sourceStarted {
+		tx.SourceReopened = true
+		if err := service.saveTransaction(tx); err != nil {
+			return fmt.Errorf("persist restore evidence: %w", err)
+		}
+	}
 	inspector := tx.Source
 	if tx.LayoutStarted {
 		inspector = tx.Candidate

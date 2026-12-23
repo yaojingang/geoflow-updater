@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 type Checkpoint struct {
@@ -66,4 +67,16 @@ func (s Store) Checkpoint(instance, point, transaction string) (Checkpoint, erro
 		return saved, errors.New("recovery checkpoint identity mismatch")
 	}
 	return saved, nil
+}
+
+// CheckpointTime is when the drained source was frozen for this update.
+func (s Store) CheckpointTime(instance, point, transaction string) (time.Time, error) {
+	if _, err := s.Checkpoint(instance, point, transaction); err != nil {
+		return time.Time{}, err
+	}
+	info, err := os.Lstat(filepath.Join(s.StateDir, "recovery-control", instance, "checkpoints", transaction+".json"))
+	if err != nil {
+		return time.Time{}, err
+	}
+	return info.ModTime(), nil
 }

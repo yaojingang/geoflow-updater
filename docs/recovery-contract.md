@@ -48,9 +48,76 @@ unchanged. Unsupported Redis topology or changed evidence stops recovery.
 Only durable Core and Redis proofs permit `http_ready`. HTTP then supports
 reading, authentication, and permitted operations; business mutations and all
 background services remain held. Health probes cannot release that hold.
-Protocol 5 provides no automatic transition from restored `http_ready` to
-`ready`. Explicit reconciliation of database intents, external receipts,
-queued work, and themes remains a separate operation.
+Only the reopening described below leads from a restored generation to `ready`.
+
+## Returning to service
+
+A reopening always starts a new epoch. That is the single step after which the
+application accepts writes, and it follows a durable record in
+`reopenings/<epoch>.json`. An interrupted reopening continues from that record.
+On releases that support the recovery contract, sessions and API tokens issued
+before it stop working. Core 3.1.0 has no such binding: there, an unchanged site
+keeps its earlier sign-ins, because its data never lost a revocation.
+
+**The site never ran after the recovery point.** The restored data is then what
+the stopped site held, so nothing can repeat. The updater reopens the site at
+the end of the restore. This requires all of the following; anything missing or
+unreadable counts as not proven:
+
+- the journal of a maintenance update names the restored recovery point;
+- the private checkpoint of that update exists;
+- no restore of the same point returned to service before;
+- the update restored the point itself before traffic opened and found no
+  application container that was started after the checkpoint; or an explicit
+  restore found every application container of the source still present and none
+  started since. The journal binds this finding to that one restore.
+
+An explicit restore after the layout change needs confirmation, because the
+update has then removed the source containers. The same holds for an explicit
+restore made by an older updater, which collected no such finding. An older
+updater did not look for manual starts during its own restore either; the
+`reopen` command accepts such a restore as unchanged, because the update held
+the instance lock from the checkpoint to the end of the restore. Containers that
+someone started with Docker in that interval go unnoticed there.
+
+Such a restore skips the Core preparation and the Redis quarantine. Queues that
+an earlier updater version already quarantined are compared with the evidence
+on the host and returned to their original keys. An entry that had an expiry gets
+the lifetime it had left when it was quarantined.
+
+A site that is already `http_ready` stays read-only when its services resume, for
+example at the end of a backup. Only the `reopen` command releases it.
+
+**The site ran after the recovery point, or that cannot be ruled out.** The
+restored data lacks what happened in between, such as deliveries that were
+already sent. The site stays `http_ready` until a host administrator reviews
+`geoflow-updater reopen --dry-run` and applies that exact plan by its digest.
+The website offers no such action. A fixed PHP program then changes, in one
+database transaction, only work that would otherwise act by itself:
+
+| Work | Result |
+|---|---|
+| Content tasks | paused |
+| Unfinished task runs | cancelled |
+| Articles waiting to publish by themselves | kept as drafts for manual publication |
+| Queued, sending and retrying deliveries | failed, with a note to check the channel first |
+| Pending delivery handoffs | closed |
+| Hosted site reservations whose delivery is not confirmed | released as failed |
+| Hosted site publications waiting for a place | stopped until the article is published again by hand |
+| Interrupted topic, theme and visibility runs | failed |
+| Knowledge drafts and URL imports | continue, because they publish nothing |
+| Planned city subsites (3.3.1) | continue to open on schedule, because they only change this site |
+
+No business record is deleted. Quarantined Redis queues stay hidden. The plan
+also lists open manual publications, which stay as they are. The plan is refused
+when the reviewed records changed after the preview. If that happens to a plan
+whose application already started, restore the same recovery point again; this
+starts a new generation with a new plan.
+
+These rules depend on the schedules and delivery states of a Core release. They
+were checked against 3.2.1 and 3.3.1; other versions stay read-only. Check them
+again before adding a release to `reopenVersions`. The administrator steps are
+in [Reopening a restored site](reopen-after-restore_en.md).
 
 ## Fixed Core 3.1.0 adapter
 
@@ -73,6 +140,7 @@ it exposes no script path or shell input and claims no coordinated v2 capability
 operation status and business snapshots. The installer and runtime reject a
 lower supported protocol even after an operation finishes. Application code
 switch-back preserves the epoch and is blocked while restored work is held.
+Reopening keeps protocol 5, the public state format and the Core release.
 
 CI installs PHP with SQLite and an isolated Redis executable, runs the fixed PHP
 adapter checks, and exercises Redis quarantine against a disposable Unix socket.

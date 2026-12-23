@@ -45,7 +45,7 @@ class EnrollmentEntryTests(unittest.TestCase):
         self.assertEqual(set(matrix['platform']), {'linux-amd64', 'linux-arm64'})
         self.assertEqual({(item['platform'], item['runner']) for item in matrix['include']},
                          {('linux-amd64', 'ubuntu-24.04'), ('linux-arm64', 'ubuntu-24.04-arm')})
-        required = {'upgrade', 'install', 'online', 'enrollment', 'crash-retain-assets', 'crash-quiesce',
+        required = {'upgrade', 'failed-upgrade', 'install', 'online', 'enrollment', 'crash-retain-assets', 'crash-quiesce',
                     'crash-scheduler-freeze', 'crash-backup', 'crash-upgrade', 'crash-layout', 'crash-candidate',
                     'crash-switch', 'crash-workers', 'crash-observe', 'crash-recovery-backoff'}
         self.assertEqual(set(matrix['scenario']), required)

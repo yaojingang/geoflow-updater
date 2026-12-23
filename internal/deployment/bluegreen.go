@@ -34,6 +34,8 @@ type releaseTransaction struct {
 	SourceVersion     []byte          `json:"source_version"`
 	RecoveryPointID   string          `json:"recovery_point_id,omitempty"`
 	TrafficOpened     bool            `json:"traffic_opened"`
+	SourceReopened    bool            `json:"source_reopened,omitempty"`
+	UnchangedRestore  string          `json:"unchanged_restore,omitempty"`
 	LayoutStarted     bool            `json:"layout_started"`
 	WorkersHandedOver bool            `json:"workers_handed_over"`
 	OldIngressWorkers []string        `json:"old_ingress_workers,omitempty"`

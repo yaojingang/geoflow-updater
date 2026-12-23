@@ -45,6 +45,54 @@ func TestRestoreTransactionRetainsEpochAcrossRestartAndAdvancesForNewRestore(t *
 	}
 }
 
+func TestUnchangedPublicStateIsNotReplacedAndDamageIsRepaired(t *testing.T) {
+	s := recoverycontrol.Store{StateDir: t.TempDir()}
+	if _, err := s.Initialize("primary"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.PublicDir("primary"), "state.json")
+	stat := func() os.FileInfo {
+		t.Helper()
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	published, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := stat()
+	if _, err := s.Initialize("primary"); err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, stat()) {
+		t.Fatal("an unchanged public state was replaced under running containers")
+	}
+	for name, damage := range map[string]func() error{
+		"content": func() error { return os.WriteFile(path, []byte("{}\n"), 0644) },
+		"mode":    func() error { return os.Chmod(path, 0600) },
+		"missing": func() error { return os.Remove(path) },
+	} {
+		if err := damage(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Initialize("primary"); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != string(published) || stat().Mode() != 0644 {
+			t.Fatalf("%s was not repaired: %q %v %v", name, data, stat().Mode(), err)
+		}
+	}
+	if _, err := s.Begin("primary", "20260827T123456Z-1234abcd", "recovery-transaction-1", strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) == string(published) {
+		t.Fatal("a new generation was not published")
+	}
+}
+
 func TestLostAuthorityAndHigherProtocolRemainClosed(t *testing.T) {
 	for _, failure := range []string{"missing-authority", "higher-protocol", "missing-proof"} {
 		t.Run(failure, func(t *testing.T) {

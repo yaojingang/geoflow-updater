@@ -412,6 +412,11 @@ func (service *Service) Rollback(ctx context.Context, instanceID string, request
 	if readErr == nil && tx.LayoutStarted && (tx.Status == "running" || tx.Status == "recovery_required") {
 		inspector = tx.Candidate
 	}
+	if readErr == nil {
+		if err := service.recordRestoreEvidence(ctx, &tx, request); err != nil {
+			return err
+		}
+	}
 	request, err = service.prepareExplicitRestore(ctx, inspector, tx, request)
 	if err != nil {
 		return err
@@ -466,7 +471,15 @@ func (service *Service) Resume(ctx context.Context, instanceID string) error {
 	control := service.recoveryControl()
 	if authority, readErr := control.Read(instanceID); readErr == nil {
 		if authority.State.Phase != "ready" {
-			return service.resumeRecovered(ctx, config, authority)
+			if reopened, err := service.reopenUnchanged(ctx, config, authority); err != nil {
+				return err
+			} else if !reopened {
+				return service.resumeRecovered(ctx, config, authority)
+			}
+		}
+		// Starting the site ends every claim that its data is unchanged.
+		if err := service.markSourceReopened(instanceID); err != nil {
+			return err
 		}
 	} else if !errors.Is(readErr, os.ErrNotExist) {
 		return readErr

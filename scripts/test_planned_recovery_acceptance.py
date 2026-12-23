@@ -274,6 +274,102 @@ class PlannedRecoveryAcceptanceTests(unittest.TestCase):
                 rehearsal.operation.assert_called_once_with(failed['id'], ['recovery_required'], 'failed-explicit-rollback')
                 self.assertFalse(fault.exists())
 
+    def test_failing_docker_step_stops_once_without_waiting_for_the_fault_to_clear(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / 'instances/primary').mkdir(parents=True)
+            (state / 'instances/primary/release-transaction.json').write_text(json.dumps({'status': 'running', 'stage': 'upgrade'}))
+            fault = state / 'fault'
+            fault.write_text(json.dumps({'stage': 'upgrade', 'after': True, 'fail': True}))
+            with (patch.multiple(docker, STATE=state, FAULT=fault, MARKER=state / 'marker'),
+                  patch.object(docker.sys, 'argv', ['docker', 'compose', 'run', 'init']),
+                  patch.object(docker.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as step,
+                  patch.object(docker.time, 'sleep', side_effect=AssertionError('A failing step must not wait')),
+                  patch.object(docker.os, 'execv') as execute):
+                self.assertEqual(docker.main(), 97)
+                execute.assert_not_called()
+                docker.main()
+                execute.assert_called_once()
+                step.assert_called_once()
+
+    def test_failed_upgrade_scenario_recovers_and_upgrades_again(self):
+        rehearsal = self.rehearsal('failed-upgrade')
+        rehearsal.legacy = Mock()
+        rehearsal.repository = Mock()
+        rehearsal.crash = Mock()
+        rehearsal.failed_upgrade = Mock()
+        rehearsal.fixture = Mock(side_effect=AssertionError('The scenario must own its fixture'))
+        rehearsal.upgrade()
+        rehearsal.failed_upgrade.assert_called_once_with()
+        rehearsal.crash.assert_not_called()
+
+    def reopened(self, directory, **changes):
+        control = Path(directory)
+        restored, following = 'b' * 32, 'c' * 32
+        rehearsal = self.rehearsal()
+        rehearsal.source_recovery_state = {'host_id': 'host', 'epoch': 'a' * 32}
+        state = {'phase': 'ready', 'transaction_id': None, 'host_id': 'host', 'epoch': following, **changes.get('state', {})}
+        record = {'reason': 'source_unchanged', 'transaction_id': 'restore-id', 'point_id': 'point', 'next_epoch': following, **changes.get('record', {})}
+        (control / 'reopenings').mkdir()
+        (control / 'reopenings' / (restored + '.json')).write_text(json.dumps(record))
+        (control / 'authority.json').write_text(json.dumps({'state': state}))
+        rehearsal.restore_attempts = Mock(return_value=[{'epoch': restored}])
+        rehearsal.recovery_state = Mock(return_value=state)
+        rehearsal.source_token = 'old-token'
+        rehearsal.source_browser = object()
+        for name in ['core_api', 'assert_session_rejected', 'assert_background_running', 'assert_writable', 'save']:
+            setattr(rehearsal, name, Mock())
+        return rehearsal
+
+    def test_reopening_requires_a_new_generation_old_credentials_rejected_and_a_real_write(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(host, 'CONTROL', Path(directory)):
+            rehearsal = self.reopened(directory)
+            rehearsal.verify_reopened('label', 'source_unchanged', 'restore-id', 'point')
+            rehearsal.core_api.assert_called_once_with('GET', 'tasks', token='old-token', expected=401)
+            rehearsal.assert_session_rejected.assert_called_once()
+            rehearsal.assert_background_running.assert_called_once_with('reopened-label')
+            rehearsal.assert_writable.assert_called_once_with('label')
+        for changes in [{'state': {'phase': 'http_ready'}}, {'state': {'epoch': 'a' * 32}, 'record': {'next_epoch': 'a' * 32}},
+                        {'record': {'reason': 'confirmed'}}, {'record': {'transaction_id': 'other'}}, {'record': {'point_id': 'other'}}]:
+            with (self.subTest(changes=changes), tempfile.TemporaryDirectory() as directory, patch.object(host, 'CONTROL', Path(directory)),
+                  self.assertRaisesRegex(RuntimeError, 'did not commit one new generation')):
+                self.reopened(directory, **changes).verify_reopened('label', 'source_unchanged', 'restore-id', 'point')
+
+    def test_writable_site_refuses_the_old_generation_and_stores_one_record(self):
+        for stale_code, stored, message in [('recovery_epoch_conflict', '1', None), ('other', '1', 'before the recovery could write'),
+                                            ('recovery_epoch_conflict', '0', 'did not store a write')]:
+            with self.subTest(code=stale_code, stored=stored):
+                rehearsal = self.rehearsal()
+                rehearsal.admin_password = 'generated'
+                rehearsal.source_recovery_state = {'epoch': 'a' * 32}
+                rehearsal.recovery_state = Mock(return_value={'epoch': 'c' * 32})
+                for name in ['reset_browser', 'login']:
+                    setattr(rehearsal, name, Mock())
+                rehearsal.core_token = Mock(return_value='new-token')
+                rehearsal.query = Mock(return_value=stored)
+                rehearsal.core_api = Mock(side_effect=[{'error': {'code': stale_code}}, {'success': True}])
+                if message:
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        rehearsal.assert_writable('label')
+                else:
+                    rehearsal.assert_writable('label')
+                    self.assertEqual([(call.kwargs['epoch'], call.kwargs['expected']) for call in rehearsal.core_api.call_args_list],
+                                     [('a' * 32, 409), ('c' * 32, 201)])
+
+    def test_running_background_requires_every_released_role(self):
+        rehearsal = self.rehearsal()
+        rehearsal.api = Mock(return_value={'background_status': 'ready', 'recovery': {'phase': 'ready'}})
+        rehearsal.healthy = Mock()
+        rehearsal.run = Mock(return_value='app\nweb\npostgres\nredis\nqueue\nscheduler\nreverb')
+        rehearsal.assert_background_running('label')
+        rehearsal.healthy.assert_called_once_with('label')
+        rehearsal.run.return_value = 'app\nweb\npostgres\nredis\nqueue\nreverb'
+        with self.assertRaisesRegex(RuntimeError, 'left services stopped'):
+            rehearsal.assert_background_running('label')
+        rehearsal.api.return_value = {'background_status': 'held', 'recovery': {'phase': 'http_ready'}}
+        with self.assertRaisesRegex(RuntimeError, 'still reports a held recovery'):
+            rehearsal.assert_background_running('label')
+
     def test_restoration_checks_held_boundary_instead_of_full_service_health(self):
         rehearsal = self.rehearsal()
         rehearsal.query = Mock(side_effect=['baseline', 'original migrations'])

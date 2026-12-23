@@ -54,7 +54,14 @@ The scheduler freeze case uses the signed baseline and its verified independent 
 
 For interruptions before an update checkpoint, the rehearsal first takes an independent manual backup of the populated fixture and verifies its manifest and component hashes. It restores that point through the privileged host CLI. For later interruptions, the rehearsal verifies the exact update checkpoint from the journal and authorizes its restoration with the scoped rollback code. Each explicit restore has its own operation ID and advances the epoch. In the backoff scenario the first explicit restore fails at PostgreSQL. The rehearsal observes reconciliation after restart with the fault removed and confirms it does not attempt restoration again. A new explicit authorization completes the restore.
 
-Every restored host reaches `http_ready` with `background_status=held`. The rehearsal checks the durable restore proofs, held background services, Redis queue quarantine, rejection of the previous Web session and API token, and new login with permitted reads and rejected business writes. It restarts the updater and confirms the hold persists. Reconciliation and resuming business work follow the separate recovery contract.
+Each source site holds an active task, a waiting delivery and a delayed Redis entry, so that a restore has unfinished work to deal with. What follows the restore depends on whether the site ran after the recovery point:
+
+- **It did not run**: interruptions at `upgrade`, `layout` and the restore backoff, where the stopped source containers are still there as evidence, and the `failed-upgrade` scenario. The site must return to `ready` in a new generation by itself, with its queued work, every background service and a passing `doctor`.
+- **It did, or this cannot be ruled out**: interruptions before the checkpoint, which restore a manual backup, an interruption at `candidate`, where the layout change already removed the source containers, interruptions from `switch` on, and the rollback of a successful upgrade. The site must reach `http_ready` with `background_status=held`. The rehearsal checks the durable restore proofs, held background services, Redis queue quarantine, permitted reads, rejected business writes, and that a restart keeps the hold. It then previews the reopening, confirms that the preview changes nothing and that another digest is refused, and applies the reviewed plan. After more than one scheduler minute the task must still be paused and the delivery failed without a single attempt.
+
+In both cases the previous Web session and API token must be rejected, and a new login must be able to store a record.
+
+The `failed-upgrade` scenario lets the migration step fail once. The updater must restore its own checkpoint and report `rolled_back` without a person. `failed-upgrade` and `upgrade` then run the upgrade again and require it to succeed.
 
 ## Online fixture scope
 
@@ -66,7 +73,7 @@ The release workflow publishes only the main candidate's `targets-source` and ap
 
 ## Review and publication
 
-Download `planned-acceptance-<run-id>/evidence-template.json`. The schema-2 evidence includes both container results and 30 installed-host results: upgrade, install, online, enrollment and 11 isolated crash cases on each architecture. Together with evidence assembly, the workflow has 33 required jobs. The gate checks each scenario's required case IDs, native architecture, candidate run and harness commit. Full diagnostic logs remain in the corresponding job artifact; the approval template carries the required results and evidence links.
+Download `planned-acceptance-<run-id>/evidence-template.json`. The schema-2 evidence includes both container results and 32 installed-host results: upgrade, failed upgrade, install, online, enrollment and 11 isolated crash cases on each architecture. Together with evidence assembly, the workflow has 35 required jobs. The gate checks each scenario's required case IDs, native architecture, candidate run and harness commit. Full diagnostic logs remain in the corresponding job artifact; the approval template carries the required results and evidence links.
 
 The template leaves release operator, security reviewer, and product owner approvals pending. Reviewers fill their own decisions after examining the artifacts. Store the approved evidence in the protected signing environment as described in [the release runbook](release-runbook.md).
 

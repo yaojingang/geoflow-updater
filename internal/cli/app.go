@@ -91,6 +91,8 @@ func (app App) Run(ctx context.Context, arguments []string) int {
 		return app.serve(ctx, arguments[1:], stderr)
 	case "update", "backup", "rollback", "switch-back", "verify":
 		return app.operation(ctx, arguments[0], arguments[1:], stdout, stderr)
+	case "reopen":
+		return app.reopen(ctx, arguments[1:], stdout, stderr)
 	case "request":
 		return app.request(arguments[1:], stdout, stderr)
 	case "recovery-points":
@@ -389,7 +391,7 @@ func (app App) serve(ctx context.Context, arguments []string, stderr io.Writer) 
 }
 
 func (app App) usage(writer io.Writer) {
-	fmt.Fprintln(writer, "Usage: geoflow-updater <install|enroll|doctor|authorization-uri|update|backup|rollback|switch-back|verify|recovery-points|request|serve|protocol|version>")
+	fmt.Fprintln(writer, "Usage: geoflow-updater <install|enroll|doctor|authorization-uri|update|backup|rollback|reopen|switch-back|verify|recovery-points|request|serve|protocol|version>")
 }
 
 func validPlanHash(value string) bool {

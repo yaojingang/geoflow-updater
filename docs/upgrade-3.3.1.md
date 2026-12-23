@@ -43,7 +43,7 @@
 
 ## 预检被拒绝
 
-维护升级建立恢复点之后，如果某一步失败，Updater 会恢复数据，但站点会停在**只读状态，后台任务保持暂停**，之后也不能再次升级，见[恢复契约](recovery-contract.md)。因此下面的问题必须在停站之前解决。
+维护升级建立恢复点之后，如果某一步失败，Updater 会恢复数据。Updater 0.6.0 恢复后会让站点停在**只读状态，后台任务保持暂停**，之后也不能再次升级；更新的版本会自动恢复正常运行，但这次停站仍然白费。因此下面的问题应在停站之前解决。
 
 下文的 `php artisan` 命令都在应用容器内执行：
 
@@ -90,5 +90,5 @@ sudo docker exec -u 33:33 "$APP" php artisan geoflow:security-audit
 ## 升级失败
 
 - 停站前失败：站点保持原版本运行，处理后重新预检。
-- 恢复点建立之后、切流之前失败：Updater 自动恢复数据，站点只读，后台任务暂停。保留现场和 `sudo journalctl -u geoflow-updater` 的日志，按[恢复契约](recovery-contract.md)核对后再处理。
-- 切流之后失败：Updater 不会自动覆盖数据，需要另行授权恢复。
+- 恢复点建立之后、切流之前失败：Updater 自动恢复数据。先保存 `sudo journalctl -u geoflow-updater` 的日志。Updater 0.6.0 会让站点保持只读；安装更新的版本后，可以[重新开放站点](reopen-after-restore.md)。更新的版本会自动恢复正常运行，处理失败原因后即可重新预检。
+- 切流之后失败：Updater 不会自动覆盖数据，需要另行授权恢复。恢复后站点只读，由主机管理员[确认后重新开放](reopen-after-restore.md)。

@@ -87,8 +87,8 @@ func (s Store) Restored(instance, transaction string) (Authority, error) {
 	})
 }
 
-// OpenHTTP retains the background hold. Only a separate verified reconciliation
-// may ever introduce a transition to ready after restoration.
+// OpenHTTP retains the background hold. Only Reopen, bound to a recorded
+// decision, may return a restored generation to ready.
 func (s Store) OpenHTTP(instance, transaction string) (Authority, error) {
 	return s.change(instance, false, func(a *Authority) error {
 		if a.State.TransactionID == nil || *a.State.TransactionID != transaction || !a.DataRestored || a.RedisManifestSHA256 == "" || a.PreparationSHA256 == "" || (a.State.Phase != "validating" && a.State.Phase != "http_ready") {
@@ -264,8 +264,20 @@ func (s Store) change(instance string, initialize bool, mutate func(*Authority) 
 	if err = atomic(filepath.Join(dir, "authority.json"), append(private, '\n'), 0600); err != nil {
 		return a, err
 	}
-	err = atomic(filepath.Join(s.PublicDir(instance), "state.json"), append(public, '\n'), 0644)
-	return a, err
+	return a, publish(filepath.Join(s.PublicDir(instance), "state.json"), append(public, '\n'))
+}
+
+// publish leaves an unchanged file in place. The application compares the file
+// it opened with the file at the path, so replacing equal content could stop a
+// running worker or refuse a request.
+func publish(path string, data []byte) error {
+	info, err := os.Lstat(path)
+	if err == nil && info.Mode() == 0644 {
+		if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, data) {
+			return syncDir(filepath.Dir(path))
+		}
+	}
+	return atomic(path, data, 0644)
 }
 
 func randomID() (string, error) {

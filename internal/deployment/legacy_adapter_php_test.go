@@ -16,3 +16,15 @@ func TestPinnedLegacyRecoveryPHPAdapter(t *testing.T) {
 	}
 	t.Log(string(output))
 }
+
+func TestReopeningRulesPHP(t *testing.T) {
+	php, err := exec.LookPath("php")
+	if err != nil {
+		t.Skip("PHP is required for the embedded reopening rules test")
+	}
+	output, err := exec.Command(php, "recovery-reopen-test.php").CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixed reopening rules: %v\n%s", err, output)
+	}
+	t.Log(string(output))
+}
