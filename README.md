@@ -65,6 +65,13 @@ Before running `down`, stop new work and confirm every GEOFlow queue is idle. Jo
 
 Enrollment preserves PostgreSQL 16 or 18 and Redis 7 or 8 according to `PGVECTOR_IMAGE` and `REDIS_IMAGE` in `.env.prod`. It resolves a relative `POSTGRES_DATA_DIR` against the existing GEOFlow root, verifies the cluster's `PG_VERSION`, and writes the canonical source and container mount paths into updater-owned state. If either image reference has no recognizable major tag, set `GEOFLOW_UPDATER_POSTGRES_MAJOR` or `GEOFLOW_UPDATER_REDIS_MAJOR` explicitly before enrollment. Missing clusters, version mismatches, unsafe mount targets, and unsupported majors are rejected before managed state or containers change. `/opt/geoflow` is the recommended root; paths protected or isolated by the installed systemd sandbox are rejected during enrollment.
 
+A site whose PostgreSQL image was based on Debian 13 logs a collation version mismatch after enrollment, because the signed images are based on Debian 12. Both releases sort text the same way, so no index needs to be rebuilt. Record the new version once to clear the message:
+
+```bash
+sudo docker exec "$(sudo docker ps -q --filter label=com.docker.compose.service=postgres | head -n 1)" sh -c \
+  'for d in "$POSTGRES_DB" postgres template1; do psql -q -U "$POSTGRES_USER" -d "$d" -c "ALTER DATABASE \"$d\" REFRESH COLLATION VERSION"; done'
+```
+
 The installer does not support a remote `curl | sudo sh` flow. Review the extracted files before running the local script.
 
 ## Transactional operations
