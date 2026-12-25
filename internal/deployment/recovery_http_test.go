@@ -198,6 +198,26 @@ func (d *recoveryHTTPDocker) Run(ctx context.Context, in io.Reader, out io.Write
 	return nil
 }
 
+func openRecoveredHTTP(t *testing.T, service *Service, id string) {
+	t.Helper()
+	control, transaction := service.recoveryControl(), "recovery-http-transaction"
+	if _, err := control.Begin(id, "20260827T123456Z-1234abcd", transaction, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := control.Restored(id, transaction); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := control.RecordPreparation(id, transaction, strings.Repeat("b", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := control.RecordRedisManifest(id, transaction, strings.Repeat("c", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := control.OpenHTTP(id, transaction); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRecoveredHTTPStartsOnlyVerifiedNewContainers(t *testing.T) {
 	for _, failure := range []string{"before-create", "after-create", "inspect-error", "missing-state", "missing-guard", "writable-state", "bad-env", "ini-bypass", "wrong-image", "before-enable", "after-enable", "before-start", "after-start", ""} {
 		t.Run(failure, func(t *testing.T) {
@@ -206,27 +226,11 @@ func TestRecoveredHTTPStartsOnlyVerifiedNewContainers(t *testing.T) {
 			writeTest(t, config.EnvironmentFile, []byte("GEOFLOW_VERSION=3.1.0\nGEOFLOW_APP_IMAGE="+legacyRecoveryAppImage+"\nGEOFLOW_WEB_IMAGE="+recoveryWebFixture+"\n"))
 			encoded, _ := yaml.Marshal(config)
 			writeTest(t, filepath.Join(service.instanceDirectory(config.ID), "instance.yml"), encoded)
-			control := service.recoveryControl()
-			_, err := control.Begin(config.ID, "20260827T123456Z-1234abcd", "recovery-http-transaction", strings.Repeat("a", 64))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = control.Restored(config.ID, "recovery-http-transaction"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = control.RecordPreparation(config.ID, "recovery-http-transaction", strings.Repeat("b", 64)); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = control.RecordRedisManifest(config.ID, "recovery-http-transaction", strings.Repeat("c", 64)); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = control.OpenHTTP(config.ID, "recovery-http-transaction"); err != nil {
-				t.Fatal(err)
-			}
+			openRecoveredHTTP(t, service, config.ID)
 			docker := newRecoveryHTTPDocker(t, service, config)
 			docker.failure = failure
 			service.Runner = docker
-			err = service.Resume(context.Background(), config.ID)
+			err := service.Resume(context.Background(), config.ID)
 			if failure == "" {
 				if err != nil || !docker.started {
 					t.Fatalf("verified HTTP did not start: %v", err)
@@ -238,5 +242,63 @@ func TestRecoveredHTTPStartsOnlyVerifiedNewContainers(t *testing.T) {
 				t.Fatal("failed validation enabled restart")
 			}
 		})
+	}
+}
+
+// The restored release last ran in this slot before a later one compiled its own
+// pages there. Blade would serve those, because they are newer than its sources.
+func TestRecoveredSlotDropsTheViewsOfALaterRelease(t *testing.T) {
+	service, _, blue, _ := recoveryTopologyFixture(t)
+	service.Chown = func(string, int, int) error { return nil }
+	directory := service.instanceDirectory(blue.ID)
+	writeTest(t, blue.EnvironmentFile, []byte("GEOFLOW_VERSION=3.2.1\nGEOFLOW_APP_IMAGE=ghcr.io/yaojingang/geoflow-app@sha256:"+strings.Repeat("a", 64)+"\nGEOFLOW_WEB_IMAGE="+recoveryWebFixture+"\n"))
+	openRecoveredHTTP(t, service, blue.ID)
+
+	views, outside := filepath.Join(directory, "slots", "blue", "views"), filepath.Join(directory, "outside", "keep.php")
+	kept := []string{outside, filepath.Join(directory, "slots", "green", "views", "page.php"), filepath.Join(blue.Root, "storage", "framework", "views", "page.php")}
+	for _, path := range append([]string{filepath.Join(views, "page.php"), filepath.Join(views, "nested", "page.php")}, kept...) {
+		writeTest(t, path, []byte("later release"))
+	}
+	// The application owns this directory and could leave links in it.
+	for name, target := range map[string]string{"file.php": outside, "directory": filepath.Dir(outside)} {
+		if err := os.Symlink(target, filepath.Join(views, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mounted, err := os.Stat(views)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	docker := newRecoveryHTTPDocker(t, service, blue)
+	checked := false
+	docker.before = func(_ context.Context, _ io.Reader, _ io.Writer, _ string, args ...string) error {
+		if !slices.Contains(args, "--no-start") {
+			return nil
+		}
+		checked = true
+		entries, err := os.ReadDir(views)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("the restored release starts with %d views of a later one", len(entries))
+		}
+		return nil
+	}
+	service.Runner = docker
+	if err := service.startRecoveredHTTP(context.Background(), blue); err != nil {
+		t.Fatal(err)
+	}
+	if !checked || !docker.started {
+		t.Fatal("recovered HTTP did not start")
+	}
+	if current, err := os.Stat(views); err != nil || !os.SameFile(mounted, current) {
+		t.Fatal("stopped containers of the slot lost their mounted directory", err)
+	}
+	for _, path := range kept {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("removed a file outside the slot's views: %v", err)
+		}
 	}
 }

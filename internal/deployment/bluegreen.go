@@ -686,6 +686,31 @@ func (service *Service) prepareViews(config instance.Config) error {
 	}
 	return os.Chown(path, 33, 33)
 }
+
+// A slot's compiled views are not part of a recovery point. When a later release
+// has used the slot since, Blade keeps serving its pages, because they are newer
+// than the restored sources. The application compiles what it needs again.
+// Only the contents go: stopped containers of the slot mount the directory.
+func (service *Service) clearViews(config instance.Config) error {
+	if config.Layout != LayoutBlueGreen {
+		return nil
+	}
+	if err := service.prepareViews(config); err != nil {
+		return err
+	}
+	path := filepath.Join(service.instanceDirectory(config.ID), "slots", config.ActiveSlot, "views")
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(path, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (service *Service) ensureSlotFree(ctx context.Context, config instance.Config, slot string) error {
 	if !validSlot(slot) || slot == config.ActiveSlot {
 		return errors.New("candidate slot is not inactive")
