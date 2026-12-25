@@ -14,7 +14,7 @@ For sites that GEOFlow Updater already manages. The paired release is Core `3.3.
 
 ## Steps
 
-1. **Install Updater 0.6.0 first**, as described in the [README](../README.md#install-and-enroll). Updater 0.5.0 also receives 3.3.1, but it lacks the checks below that run before the site stops, and it does not start and stop `harness` in the right order.
+1. **Install Updater 0.6.0 first**, as described in the [README](../README.md#install-and-enroll). Updater 0.5.0 also receives 3.3.1, but it lacks the checks below that run before the site stops, and it does not start and stop `harness` in the right order. If `.env.prod` sets `COMPOSE_PROJECT_NAME`, as the Core example file does, upgrading a site that is already blue-green with 0.5.0 stops the web services of the new version in the last step: the upgrade is reported as successful, but the site is down. Updater 0.6.0 fixes this, and the setting can stay.
 
    ```bash
    sudo geoflow-updater version

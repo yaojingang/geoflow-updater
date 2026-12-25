@@ -360,6 +360,11 @@ func validateReleasePins(config instance.Config, path string, stateDir string) e
 		"GEOFLOW_POSTGRES_CONTAINER_DATA_DIR": {},
 		"GEOFLOW_REDIS_IMAGE":                 {},
 	}
+	required := len(allowed)
+	// Slots prepared by earlier versions do not name their Compose project.
+	if config.Layout == "blue-green" {
+		allowed["COMPOSE_PROJECT_NAME"] = struct{}{}
+	}
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -381,7 +386,13 @@ func validateReleasePins(config instance.Config, path string, stateDir string) e
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	if len(values) != len(allowed) {
+	if project, named := values["COMPOSE_PROJECT_NAME"]; named {
+		if project != "geoflow-"+config.ID+"-"+config.ActiveSlot {
+			return errors.New("release environment names the Compose project of another slot")
+		}
+		delete(values, "COMPOSE_PROJECT_NAME")
+	}
+	if len(values) != required {
 		return errors.New("release environment is missing required keys")
 	}
 	groupID, err := strconv.Atoi(values["GEOFLOW_UPDATER_GROUP_ID"])

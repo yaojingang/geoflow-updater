@@ -14,7 +14,7 @@
 
 ## 升级步骤
 
-1. **先安装 Updater 0.6.0**，方法见 [README](../README.md#install-and-enroll)。0.5.0 也能收到 3.3.1，但缺少下面的停站前检查，也不会按正确顺序启停 `harness`。
+1. **先安装 Updater 0.6.0**，方法见 [README](../README.md#install-and-enroll)。0.5.0 也能收到 3.3.1，但缺少下面的停站前检查，也不会按正确顺序启停 `harness`。如果 `.env.prod` 里有 `COMPOSE_PROJECT_NAME`（Core 的示例文件带有这一项），用 0.5.0 升级已经是蓝绿部署的站点，会在最后一步停掉新版本的网页服务：升级显示成功，站点却无法访问。0.6.0 已修复，这一项不需要删除。
 
    ```bash
    sudo geoflow-updater version

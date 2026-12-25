@@ -22,6 +22,32 @@ func otherSlot(slot string) string {
 	return "blue"
 }
 
+func slotProject(id, slot string) string {
+	return "geoflow-" + id + "-" + slot
+}
+
+// Core's example .env.prod sets COMPOSE_PROJECT_NAME, which Compose prefers to
+// the name in a Compose file. Both slots and the infrastructure would then share
+// one project: starting a slot would replace the other, and draining the old slot
+// would stop the new one. Each slot names its project in its own release.env,
+// which is read after .env.prod.
+//
+// Slots written before this keep the site's name until they are prepared again,
+// so their containers can still be found. The infrastructure always keeps it: a
+// new name would start a second PostgreSQL on the same data directory.
+func withComposeProject(environment []byte, project string) []byte {
+	var output strings.Builder
+	for _, line := range strings.SplitAfter(string(environment), "\n") {
+		if key, _, _ := strings.Cut(line, "="); strings.TrimSpace(key) != "COMPOSE_PROJECT_NAME" {
+			output.WriteString(line)
+		}
+	}
+	if project != "" {
+		output.WriteString("COMPOSE_PROJECT_NAME=" + project + "\n")
+	}
+	return []byte(output.String())
+}
+
 func renderTopology(template []byte, config instance.Config, slot string, instanceDir string) ([]byte, []byte, error) {
 	if !validSlot(slot) || !instanceIDPattern.MatchString(config.ID) {
 		return nil, nil, errors.New("invalid deployment slot or instance")
@@ -96,7 +122,7 @@ func renderTopology(template []byte, config instance.Config, slot string, instan
 		appServices[name] = service
 	}
 	app := map[string]any{
-		"name": prefix + "-" + slot, "services": appServices,
+		"name": slotProject(config.ID, slot), "services": appServices,
 		"networks": map[string]any{
 			"app":  map[string]any{},
 			"data": map[string]any{"external": true, "name": prefix + "-data"},

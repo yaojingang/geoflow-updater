@@ -471,6 +471,8 @@ class Rehearsal:
             'PGVECTOR_IMAGE': 'pgvector/pgvector:pg18', 'REDIS_IMAGE': 'redis:8-alpine',
             'POSTGRES_DATA_DIR': str(ROOT / 'docker-data/prod/postgres'), 'POSTGRES_CONTAINER_DATA_DIR': '/var/lib/postgresql',
             'GEOFLOW_REHEARSAL_MARKER': 'baseline', 'AUTO_OPTIMIZE': 'false',
+            # Core's example file sets this, and Compose prefers it to the name in a Compose file.
+            'COMPOSE_PROJECT_NAME': 'geoflow-laravel-prod',
         }
         (ROOT / '.env.prod').write_text(''.join(f'{key}={value}\n' for key, value in values.items()))
         (ROOT / '.env.prod').chmod(0o640)

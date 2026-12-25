@@ -1,6 +1,7 @@
 package deployment
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -689,13 +690,22 @@ func (service *Service) ensureSlotFree(ctx context.Context, config instance.Conf
 	if !validSlot(slot) || slot == config.ActiveSlot {
 		return errors.New("candidate slot is not inactive")
 	}
-	project := "geoflow-" + config.ID + "-" + slot
+	busy := errors.New("inactive slot still has running containers; finish draining before reusing it")
 	var out limitedBuffer
-	if err := service.runner().Run(ctx, nil, &out, "docker", "ps", "--filter", "label=com.docker.compose.project="+project, "--format={{.ID}}"); err != nil {
+	if err := service.runner().Run(ctx, nil, &out, "docker", "ps", "--filter", "label=com.docker.compose.project="+slotProject(config.ID, slot), "--format={{.ID}}"); err != nil {
 		return err
 	}
 	if strings.TrimSpace(out.String()) != "" {
-		return errors.New("inactive slot still has running containers; finish draining before reusing it")
+		return busy
+	}
+	// A slot from an earlier version can run under the site's own project name.
+	// Its containers still record the slot's Compose file.
+	var files bytes.Buffer
+	if err := service.runner().Run(ctx, nil, &files, "docker", "ps", `--format={{.Label "com.docker.compose.project.config_files"}}`); err != nil {
+		return err
+	}
+	if strings.Contains(files.String(), filepath.Join(service.instanceDirectory(config.ID), "slots", slot)+string(filepath.Separator)) {
+		return busy
 	}
 	return nil
 }

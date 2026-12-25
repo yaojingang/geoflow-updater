@@ -175,7 +175,7 @@ func (service *Service) installInfrastructure(ctx context.Context, source, candi
 	if err := replaceContents(candidate.InfraComposeFile, infra, 0600); err != nil {
 		return err
 	}
-	if err := replaceContents(candidate.InfraEnvironmentFile, environment, 0600); err != nil {
+	if err := replaceContents(candidate.InfraEnvironmentFile, withComposeProject(environment, ""), 0600); err != nil {
 		return err
 	}
 	if err := service.command(ctx, infrastructureConfig(candidate), "config", "--quiet"); err != nil {

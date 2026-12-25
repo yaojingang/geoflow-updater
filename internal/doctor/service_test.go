@@ -91,6 +91,27 @@ func TestDoctorPassesForHealthyLinuxManagedInstance(t *testing.T) {
 	assertCheck(t, report, "mutation-authorization", doctor.StatusPass)
 	assertCheck(t, report, "managed-deployment", doctor.StatusPass)
 
+	instancePath, releasePath := filepath.Join(instanceDir, "instance.yml"), filepath.Join(instanceDir, "release.env")
+	singleStack, pins := mustReadFile(t, instancePath), mustReadFile(t, releasePath)
+	for name, test := range map[string]struct {
+		layout, project string
+		want            doctor.Status
+	}{
+		"slot":                     {"layout: blue-green\nactive_slot: blue\n", "COMPOSE_PROJECT_NAME=geoflow-primary-blue\n", doctor.StatusPass},
+		"slot of an older updater": {"layout: blue-green\nactive_slot: blue\n", "", doctor.StatusPass},
+		"other slot":               {"layout: blue-green\nactive_slot: blue\n", "COMPOSE_PROJECT_NAME=geoflow-primary-green\n", doctor.StatusFail},
+		"site name":                {"layout: blue-green\nactive_slot: blue\n", "COMPOSE_PROJECT_NAME=geoflow-laravel-prod\n", doctor.StatusFail},
+		"single stack":             {"", "COMPOSE_PROJECT_NAME=geoflow-primary-blue\n", doctor.StatusFail},
+	} {
+		mustWriteFile(t, instancePath, singleStack+test.layout, 0o640)
+		mustWriteFile(t, releasePath, pins+test.project, 0o640)
+		checked := doctor.Service{StateDir: stateDir, Probe: probe{operatingSystem: "linux", commands: map[string]error{}}}.Run(context.Background(), "primary")
+		t.Log(name)
+		assertCheck(t, checked, "release-pins", test.want)
+	}
+	mustWriteFile(t, instancePath, singleStack, 0o640)
+	mustWriteFile(t, releasePath, pins, 0o640)
+
 	legacyContainers := strings.Join([]string{
 		"/geoflow-postgres-prod|running|healthy",
 		"/geoflow-redis-prod|running|healthy",
@@ -225,6 +246,15 @@ func assertNoCheck(t *testing.T, report doctor.Report, id string) {
 			t.Fatalf("unexpected check %q found", id)
 		}
 	}
+}
+
+func mustReadFile(t *testing.T, path string) string {
+	t.Helper()
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(contents)
 }
 
 func mustWriteFile(t *testing.T, path string, contents string, mode os.FileMode) {

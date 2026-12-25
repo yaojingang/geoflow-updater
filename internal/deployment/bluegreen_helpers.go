@@ -100,6 +100,9 @@ func (service *Service) prepareRelease(ctx context.Context, config instance.Conf
 	if err != nil {
 		return candidate, err
 	}
+	if slot != "" {
+		env = withComposeProject(env, slotProject(config.ID, slot))
+	}
 	for path, data := range map[string][]byte{candidate.ComposeFile: template, candidate.EnvironmentFile: env, filepath.Join(directory, "upgrade-plan.json"): release.UpgradePlan, filepath.Join(directory, "version.json"): release.VersionDocument} {
 		mode := os.FileMode(0600)
 		if filepath.Base(path) == "upgrade-plan.json" {
