@@ -58,6 +58,9 @@ func TestRecoveryRuntimeMountsOnePublicDirectoryInEveryPHPService(t *testing.T) 
 			t.Errorf("missing public-only directory mount for %s: %+v", name, svc)
 		}
 	}
+	if _, ok := document.Services[harnessService]; ok {
+		t.Error("harness does not run Laravel and must not receive the recovery control mount")
+	}
 	after, _ := os.ReadFile(legacy.ComposeFile)
 	if string(after) != string(signed) {
 		t.Fatal("runtime overlay modified signed compose bytes")
@@ -225,10 +228,17 @@ func TestRecoveryResumeRequiresPreparationAndKeepsBackgroundStopped(t *testing.T
 				t.Fatal(err)
 			}
 			var starts []string
+			owned := false
 			docker := newRecoveryHTTPDocker(t, service, config)
 			docker.before = functionRunner(func(_ context.Context, _ io.Reader, out io.Writer, _ string, args ...string) error {
 				cmd := strings.Join(args, " ")
+				if strings.Contains(cmd, storageOwnershipCommand) {
+					owned = true
+				}
 				if strings.Contains(cmd, "geoflow:recovery") {
+					if !owned {
+						t.Error("Core recovery ran before it could write the restored storage")
+					}
 					return json.NewEncoder(out).Encode(map[string]any{"schema_version": 1, "status": "pass", "transaction_id": "recovery-transaction", "epoch": a.State.Epoch, "credentials_invalidated": !failed, "administrators_verified": true, "theme_revisions": 0, "background_status": "held", "quarantine_count": 0, "quarantine_sha256": strings.Repeat("b", 64)})
 				}
 				if strings.Contains(cmd, "recovery-redis.php") {

@@ -37,11 +37,13 @@ SOCKET = '/run/geoflow-updater/geoflow-updater.sock'
 REPO = Path(__file__).resolve().parent.parent
 CONTROL = STATE / 'recovery-control/primary'
 PUBLIC_URL = 'http://localhost:18080'
+# The stable release that tuf/repository currently publishes. Move this forward
+# after every publication; a stale value stops all upgrade and crash scenarios.
 LEGACY_BASELINE = {
-    'schema_version': 3, 'minimum_updater_protocol': 3, 'release_sequence': 3, 'version': '3.1.0',
-    'source_commit': '6c963783bbf49f0b5ec9d0121a924ee54005b60d',
-    'app_image': 'ghcr.io/yaojingang/geoflow-app@sha256:94c01bfd52941cf48ad9693fce30fc571c29353189fb5e128d0e0752daa36448',
-    'upgrade_plan_target': 'releases/3.1.0/upgrade-plan.json',
+    'schema_version': 3, 'minimum_updater_protocol': 5, 'release_sequence': 4, 'version': '3.2.1',
+    'source_commit': '4bac61bd8c574a1878e3750ae0f59fd22bb28746',
+    'app_image': 'ghcr.io/yaojingang/geoflow-app@sha256:9bf302be10af82b51351725cb2e68caffd94a25ebcd894b24dfa736186725139',
+    'upgrade_plan_target': 'releases/3.2.1/upgrade-plan.json',
 }
 CRASH_STAGES = {
     'retain-assets': False, 'quiesce': False, 'scheduler-freeze': False, 'backup': False,
@@ -52,7 +54,8 @@ MODES = ('upgrade', 'install', 'online', 'enrollment')
 SCENARIOS = (*MODES, *('crash-' + stage for stage in CRASH_STAGES))
 BACKGROUND_ROLES = {
     'queue', 'knowledge-queue', 'scheduler', 'reverb', 'ai-quality-queue',
-    'ai-quality-backfill-queue', 'ai-optimization-queue',
+    'ai-quality-backfill-queue', 'ai-quality-deadlines-queue', 'ai-optimization-queue',
+    'generation-queue', 'harness',
 }
 QUEUE_PROBE_KEY = 'geoflow-rehearsal:queues:release-acceptance:delayed'
 QUEUE_PROBE_VALUE = 'geoflow-rehearsal-held-payload'
@@ -255,6 +258,20 @@ class Rehearsal:
         require(report['status'] == 'pass', 'Doctor failed: ' + label)
         self.public_health()
 
+    def verify_candidate_services(self):
+        roles = set(self.run('/usr/bin/docker', 'ps', '--format',
+                             '{{.Label "com.docker.compose.service"}}', log=False).splitlines())
+        require(BACKGROUND_ROLES <= roles, 'Candidate services are not running: ' + ', '.join(sorted(BACKGROUND_ROLES - roles)))
+        foreign = self.run('/usr/bin/docker', 'exec', self.container('app'), 'find', '/var/www/html/storage', '!', '-user', '33')
+        require(not foreign, 'The application does not own its storage files')
+        for prefix in ['', '/index.php']:
+            try:
+                with urllib.request.urlopen(PUBLIC_URL + prefix + '/internal/ai-harness/sessions', timeout=15) as response:
+                    status = response.status
+            except urllib.error.HTTPError as error:
+                status = error.code
+            require(status == 404, 'Internal AI workspace callbacks are reachable through the public ingress')
+
     def public_health(self):
         with urllib.request.urlopen(PUBLIC_URL + '/up', timeout=15) as response:
             require(response.status == 200, 'Public health failed')
@@ -426,7 +443,7 @@ class Rehearsal:
         else:
             require(all(baseline.get(key) == value for key, value in LEGACY_BASELINE.items()) and
                     baseline['release_sequence'] < self.manifest['release_sequence'],
-                    'Expected the official Core 3.1.0 sequence-3 baseline')
+                    'Expected the official signed Core baseline ' + LEGACY_BASELINE['version'])
         self.repository(repository)
         if not same_candidate:
             self.source_plan = read_json(target(repository, baseline['upgrade_plan_target']))
@@ -454,6 +471,8 @@ class Rehearsal:
             'PGVECTOR_IMAGE': 'pgvector/pgvector:pg18', 'REDIS_IMAGE': 'redis:8-alpine',
             'POSTGRES_DATA_DIR': str(ROOT / 'docker-data/prod/postgres'), 'POSTGRES_CONTAINER_DATA_DIR': '/var/lib/postgresql',
             'GEOFLOW_REHEARSAL_MARKER': 'baseline', 'AUTO_OPTIMIZE': 'false',
+            # Core's example file sets this, and Compose prefers it to the name in a Compose file.
+            'COMPOSE_PROJECT_NAME': 'geoflow-laravel-prod',
         }
         (ROOT / '.env.prod').write_text(''.join(f'{key}={value}\n' for key, value in values.items()))
         (ROOT / '.env.prod').chmod(0o640)
@@ -488,8 +507,11 @@ class Rehearsal:
         self.login(self.admin_password)
         self.baseline = baseline
         if not same_candidate:
-            require(self.query('SELECT count(*) FROM migrations;') == '152', 'Official 3.1.0 migration count differs')
-            self.record('official-310-baseline', 'Official signed Core 3.1.0 image and sequence 3 started with 152 migrations')
+            migrations = {item['name'] for item in self.source_plan['migrations']}
+            require(set(self.query('SELECT migration FROM migrations;').splitlines()) == migrations,
+                    'Official baseline migrations differ from its signed plan')
+            self.record('official-signed-baseline', 'Official signed Core {version} image and sequence {release_sequence} started with '
+                        .format(**LEGACY_BASELINE) + f'{len(migrations)} migrations')
         self.record('legacy-enrollment', 'Existing deployment enrolled and started with signed images on PostgreSQL 18 / Redis 8')
 
     def unmanaged_candidate(self, baseline):
@@ -705,7 +727,7 @@ class Rehearsal:
                 plan['target_version'] == self.manifest['version'] and
                 plan['upgrade_plan_sha256'] == sha(signed_plan) == self.identity['targets']['upgrade_plan_sha256'] and
                 plan['pending_migrations'] == expected,
-                'The 3.1.0 upgrade plan did not bind the signed target and exact pending migration set')
+                'The upgrade plan did not bind the signed target and exact pending migration set')
         return {'allow_maintenance': True, 'expected_plan_sha256': plan['plan_sha256']}
 
     def verify_legacy_point(self, point, reason):
@@ -915,7 +937,8 @@ class Rehearsal:
         config = self.config()
         require(config['layout'] == 'blue-green' and config['release_sequence'] == self.manifest['release_sequence'], 'Candidate was not activated')
         self.healthy('candidate')
-        self.assert_session_rejected(self.browser, 'A 3.1.0 session without a recovery epoch survived the protocol transition')
+        self.verify_candidate_services()
+        self.assert_session_rejected(self.browser, 'An administrator session from before the upgrade survived it')
         self.reset_browser()
         self.login(self.admin_password, label='after-upgrade')
         target_plan = read_json(self.candidate / 'targets-source' / self.manifest['upgrade_plan_target'])
@@ -952,6 +975,7 @@ class Rehearsal:
         self.run(*command)
         self.authorize()
         self.healthy('fresh-install')
+        self.verify_candidate_services()
         credentials = (ROOT / 'install-credentials.txt').read_text()
         password = re.search(r'^Password: (.+)$', credentials, re.M)
         require(password is not None, 'Initial administrator credentials missing')

@@ -53,6 +53,9 @@ func (service *Service) startRecoveredHTTP(ctx context.Context, config instance.
 	if err := service.drainContainersSignal(ctx, oldIDs, "QUIT"); err != nil {
 		return err
 	}
+	if err := service.clearViews(config); err != nil {
+		return fmt.Errorf("clear compiled views: %w", err)
+	}
 	arguments, err := service.runtimeArguments(config)
 	if err != nil {
 		return err

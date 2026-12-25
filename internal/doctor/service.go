@@ -360,6 +360,11 @@ func validateReleasePins(config instance.Config, path string, stateDir string) e
 		"GEOFLOW_POSTGRES_CONTAINER_DATA_DIR": {},
 		"GEOFLOW_REDIS_IMAGE":                 {},
 	}
+	required := len(allowed)
+	// Slots prepared by earlier versions do not name their Compose project.
+	if config.Layout == "blue-green" {
+		allowed["COMPOSE_PROJECT_NAME"] = struct{}{}
+	}
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -381,7 +386,13 @@ func validateReleasePins(config instance.Config, path string, stateDir string) e
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	if len(values) != len(allowed) {
+	if project, named := values["COMPOSE_PROJECT_NAME"]; named {
+		if project != "geoflow-"+config.ID+"-"+config.ActiveSlot {
+			return errors.New("release environment names the Compose project of another slot")
+		}
+		delete(values, "COMPOSE_PROJECT_NAME")
+	}
+	if len(values) != required {
 		return errors.New("release environment is missing required keys")
 	}
 	groupID, err := strconv.Atoi(values["GEOFLOW_UPDATER_GROUP_ID"])
@@ -491,6 +502,40 @@ func validateManagedDeployment(ctx context.Context, probe Probe, stateDir string
 		return fmt.Errorf("only %d of %d required containers are running", len(seen), len(containers))
 	}
 
+	return validateAddedServices(ctx, probe, composeArguments, config.ComposeFile)
+}
+
+// Releases before 3.3.1 do not declare these services, so an older managed site
+// keeps passing without them.
+func validateAddedServices(ctx context.Context, probe Probe, composeArguments []string, composePath string) error {
+	data, err := os.ReadFile(composePath)
+	if err != nil {
+		return err
+	}
+	var spec struct {
+		Services map[string]yaml.Node `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &spec); err != nil {
+		return err
+	}
+	for _, name := range []string{"generation-queue", "ai-quality-deadlines-queue", "harness"} {
+		if _, declared := spec.Services[name]; !declared {
+			continue
+		}
+		output, err := probe.CommandOutput(ctx, "docker", append(append([]string(nil), composeArguments...), "ps", "--all", "--format", "{{.State}}", name)...)
+		if err != nil {
+			return fmt.Errorf("inspect service %s: %w", name, err)
+		}
+		states := strings.Fields(output)
+		if len(states) == 0 {
+			return fmt.Errorf("required service %s is absent", name)
+		}
+		for _, state := range states {
+			if state != "running" {
+				return fmt.Errorf("service %s is %s", name, state)
+			}
+		}
+	}
 	return nil
 }
 

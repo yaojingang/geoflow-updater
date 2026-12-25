@@ -32,7 +32,7 @@ The Laravel update executor is retired. Its database records remain available as
 
 Enrollment requires the installed `version.json` to match the signed managed release. The first handover therefore attaches the updater to an already matching release. Later releases use the transactional update path.
 
-Updater `0.4.0` is paired with GEOFlow `3.1.0`. Once the signed source points to 3.1.0, unenrolled 3.0.0 sites must first upgrade Core during maintenance, then enroll. Existing enrolled 3.0.0 sites upgrade the updater first and confirm the first maintenance plan through the host CLI; the older admin UI cannot send that confirmation. Follow the [3.1 upgrade instructions](https://github.com/yaojingang/GEOFlow/blob/main/docs/deployment/GEOFLOW_V3_1_UPGRADE_en.md).
+Updater `0.6.0` is paired with GEOFlow `3.3.1` (release sequence `5`). Managed 3.2.1 sites install Updater 0.6.0 first, then confirm the maintenance plan. Unmanaged sites must first upgrade Core to the version that the signed source points to, during a maintenance window, and then enroll. Follow the [3.3.1 upgrade instructions](https://github.com/yaojingang/GEOFlow/blob/main/docs/deployment/GEOFLOW_V3_3_1_UPGRADE_en.md) for Core and [upgrading a managed site to 3.3.1](docs/upgrade-3.3.1_en.md) for the host. Changes in each version are listed in the [changelog](CHANGELOG.md).
 
 For planned installation, maintenance conversion, online updates and recovery commands, see the [blue/green deployment guide](docs/blue-green-deployment.md).
 

@@ -19,6 +19,7 @@ import (
 
 func runtimeTopology(t *testing.T) map[string]struct {
 	User        string            `yaml:"user"`
+	StopSignal  string            `yaml:"stop_signal"`
 	Environment map[string]string `yaml:"environment"`
 } {
 	t.Helper()
@@ -33,6 +34,7 @@ func runtimeTopology(t *testing.T) map[string]struct {
 	var document struct {
 		Services map[string]struct {
 			User        string            `yaml:"user"`
+			StopSignal  string            `yaml:"stop_signal"`
 			Environment map[string]string `yaml:"environment"`
 		} `yaml:"services"`
 	}
@@ -44,7 +46,7 @@ func runtimeTopology(t *testing.T) map[string]struct {
 
 func TestTopologyRuntimeProcessesUseSharedStorageOwner(t *testing.T) {
 	for name, role := range runtimeTopology(t) {
-		if name == "web" {
+		if name == "web" || name == harnessService {
 			continue
 		}
 		if name != "app" && role.User != "33:33" {
@@ -52,6 +54,38 @@ func TestTopologyRuntimeProcessesUseSharedStorageOwner(t *testing.T) {
 		}
 		if role.Environment["AUTO_OPTIMIZE"] != "false" {
 			t.Errorf("%s can erase the warmed slot views during startup", name)
+		}
+	}
+}
+
+func TestHarnessStopsOnTheSignalItHandles(t *testing.T) {
+	if signal := runtimeTopology(t)[harnessService].StopSignal; signal != "SIGTERM" {
+		t.Fatalf("harness ignores the image stop signal and would use its whole grace period: %q", signal)
+	}
+}
+
+// Core answers harness callbacks on a second web port and refuses them on port 80.
+func TestHarnessCallsBackOnThePrivateWebPort(t *testing.T) {
+	if address := runtimeTopology(t)[harnessService].Environment["GEOFLOW_LARAVEL_INTERNAL_URL"]; address != "http://web:8081" {
+		t.Errorf("harness calls back on %q; Core only accepts http://web:8081", address)
+	}
+	template, err := os.ReadFile("../../assets/docker-compose.managed.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Services map[string]struct {
+			Ports []string `yaml:"ports"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(template, &document); err != nil {
+		t.Fatal(err)
+	}
+	for name, service := range document.Services {
+		for _, port := range service.Ports {
+			if name != "web" || !strings.HasSuffix(port, ":80") {
+				t.Errorf("%s publishes %q; only the web entrance on port 80 may reach the host", name, port)
+			}
 		}
 	}
 }

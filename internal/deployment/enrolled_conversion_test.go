@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -97,6 +98,18 @@ func TestEnrolledCurrentReleaseConvertsOnceWithPreviewAndMaintenanceConsent(t *t
 	if result.Status != update.StatusSucceeded {
 		t.Fatalf("conversion failed: %+v", result)
 	}
+	owned, dumped := -1, -1
+	for i, call := range calls {
+		if strings.Contains(call, storageOwnershipCommand) {
+			owned = i
+		}
+		if strings.Contains(call, "pg_dump") {
+			dumped = i
+		}
+	}
+	if owned < 0 || dumped < owned {
+		t.Fatalf("storage ownership must be corrected before the recovery point: owned=%d dumped=%d", owned, dumped)
+	}
 	current, err := service.loadConfig("primary")
 	if err != nil || current.Layout != LayoutBlueGreen || current.ActiveSlot != "blue" || current.ReleaseSequence != enrolled.ReleaseSequence || current.EnrolledReleaseSHA256 != enrolled.EnrolledReleaseSHA256 {
 		t.Fatalf("converted instance lost its release identity: %+v %v", current, err)
@@ -130,6 +143,38 @@ func TestEnrolledCurrentReleaseConvertsOnceWithPreviewAndMaintenanceConsent(t *t
 	options.OperationID = "conversion-after-recovery"
 	if result := service.ExecuteRelease(context.Background(), "primary", release, options, nil); result.Status != update.StatusFailed {
 		t.Fatalf("conversion bypassed recovery hold: %+v", result)
+	}
+}
+
+const storageOwnershipCommand = "--user 0:0 --entrypoint find init /var/www/html/storage ! -user 33 -exec chown -h 33:33 {} +"
+
+func TestStorageOwnershipFailureReopensTheUnchangedSite(t *testing.T) {
+	service, release, _ := enrolledConversionFixture(t)
+	var calls []string
+	inner := conversionRunner(t, release, &calls)
+	service.Runner = functionRunner(func(ctx context.Context, in io.Reader, out io.Writer, name string, args ...string) error {
+		if strings.Contains(strings.Join(args, " "), storageOwnershipCommand) {
+			return errors.New("injected ownership failure")
+		}
+		return inner.Run(ctx, in, out, name, args...)
+	})
+	service.Recoveries = recovery.Store{Control: &recoverycontrol.Store{StateDir: service.StateDir}, BackupRoot: canonicalTemp(t)}
+	result := service.ExecuteRelease(context.Background(), "primary", release, update.Options{OperationID: "ownership", AllowMaintenance: true}, nil)
+	if result.Status != update.StatusFailed || result.RecoveryPointID != "" || !strings.Contains(result.Error, "injected ownership failure") {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	reopened := false
+	for _, call := range calls {
+		if strings.Contains(call, "pg_dump") || strings.Contains(call, "--phase=apply") {
+			t.Fatalf("release continued after the ownership failure: %s", call)
+		}
+		reopened = reopened || strings.HasSuffix(call, "artisan up")
+	}
+	if !reopened {
+		t.Fatal("the unchanged site stayed closed")
+	}
+	if current, err := service.loadConfig("primary"); err != nil || current.Layout != "" {
+		t.Fatalf("layout changed: %+v %v", current, err)
 	}
 }
 

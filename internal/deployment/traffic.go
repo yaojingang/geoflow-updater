@@ -175,7 +175,7 @@ func (service *Service) installInfrastructure(ctx context.Context, source, candi
 	if err := replaceContents(candidate.InfraComposeFile, infra, 0600); err != nil {
 		return err
 	}
-	if err := replaceContents(candidate.InfraEnvironmentFile, environment, 0600); err != nil {
+	if err := replaceContents(candidate.InfraEnvironmentFile, withComposeProject(environment, ""), 0600); err != nil {
 		return err
 	}
 	if err := service.command(ctx, infrastructureConfig(candidate), "config", "--quiet"); err != nil {
@@ -232,7 +232,7 @@ func (service *Service) restoreApplication(ctx context.Context, tx *releaseTrans
 	if err := service.drainBackground(ctx, tx.Candidate); err != nil {
 		return err
 	}
-	if err := service.startServices(ctx, tx.Source, "app", "reverb", "web"); err != nil {
+	if err := service.startRequestServices(ctx, tx.Source); err != nil {
 		return err
 	}
 	if err := service.waitHTTP(ctx, tx.Source); err != nil {
@@ -258,7 +258,7 @@ func (service *Service) restoreApplication(ctx context.Context, tx *releaseTrans
 	if err := service.waitIngressWorkers(ctx, tx.Source, workers); err != nil {
 		return err
 	}
-	return service.drainServices(ctx, tx.Candidate, "web", "app")
+	return service.drainRequestServices(ctx, tx.Candidate, "web", "app")
 }
 func (service *Service) restoreBeforeTraffic(ctx context.Context, tx *releaseTransaction) error {
 	if tx.TrafficOpened {

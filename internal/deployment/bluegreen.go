@@ -1,6 +1,7 @@
 package deployment
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -301,7 +303,14 @@ func (service *Service) ExecuteRelease(ctx context.Context, id string, release m
 			}
 		}
 		if tx.Strategy == managed.StrategyMaintenance {
-			if err := step("quiesce", func() error { return service.Quiesce(ctx, id) }); err != nil {
+			if err := step("quiesce", func() error {
+				if err := service.Quiesce(ctx, id); err != nil {
+					return err
+				}
+				// Before the recovery point, so a failure here reopens the
+				// unchanged site and the backup holds the corrected ownership.
+				return service.ownStorage(ctx, config)
+			}); err != nil {
 				return err
 			}
 			if err := step("backup", func() error {
@@ -357,7 +366,7 @@ func (service *Service) ExecuteRelease(ctx context.Context, id string, release m
 			if err := service.prepareViews(candidate); err != nil {
 				return err
 			}
-			if err := service.startServices(ctx, candidate, "app", "reverb", "web"); err != nil {
+			if err := service.startRequestServices(ctx, candidate); err != nil {
 				return err
 			}
 			if tx.Strategy == managed.StrategyMaintenance {
@@ -418,7 +427,7 @@ func (service *Service) ExecuteRelease(ctx context.Context, id string, release m
 				if err := service.waitIngressWorkers(ctx, candidate, tx.OldIngressWorkers); err != nil {
 					return err
 				}
-				return service.drainServices(ctx, config, "web", "reverb", "app")
+				return service.drainRequestServices(ctx, config, "web", "reverb", "app")
 			}); err != nil {
 				return err
 			}
@@ -529,7 +538,7 @@ func (service *Service) ReconcileRelease(ctx context.Context, id, operationID st
 			return service.failRelease(ctx, &tx, err, nil), true
 		}
 		if err := service.waitIngressWorkers(ctx, tx.Candidate, tx.OldIngressWorkers); err == nil {
-			if err := service.drainServices(ctx, tx.Source, "web", "reverb", "app"); err == nil {
+			if err := service.drainRequestServices(ctx, tx.Source, "web", "reverb", "app"); err == nil {
 				tx.Status = update.StatusSucceeded
 				tx.Stage = "succeeded"
 				tx.Error = ""
@@ -552,6 +561,41 @@ func (service *Service) activateSlot(config instance.Config, version []byte) err
 	}
 	return replaceContents(filepath.Join(service.instanceDirectory(config.ID), "instance.yml"), data, 0640)
 }
+
+// The AI workspace runtime answers requests from app, so it opens before traffic
+// reaches a slot and closes after the last request. Releases before 3.3.1 do not
+// declare it.
+const harnessService = "harness"
+
+func declaresHarness(path string) (bool, error) {
+	names, err := applicationServices(path)
+	return slices.Contains(names, harnessService), err
+}
+
+func (service *Service) startRequestServices(ctx context.Context, config instance.Config) error {
+	names := []string{"app", "reverb", "web"}
+	harness, err := declaresHarness(config.ComposeFile)
+	if err != nil {
+		return err
+	}
+	if harness {
+		names = append(names, harnessService)
+	}
+	return service.startServices(ctx, config, names...)
+}
+
+// Open harness answers call back into web and app, so harness drains first.
+func (service *Service) drainRequestServices(ctx context.Context, config instance.Config, names ...string) error {
+	harness, err := declaresHarness(config.ComposeFile)
+	if err != nil {
+		return err
+	}
+	if harness {
+		names = append([]string{harnessService}, names...)
+	}
+	return service.drainServices(ctx, config, names...)
+}
+
 func backgroundServices(path string) ([]string, error) {
 	names, err := applicationServices(path)
 	if err != nil {
@@ -559,7 +603,7 @@ func backgroundServices(path string) ([]string, error) {
 	}
 	out := []string{}
 	for _, name := range names {
-		if name != "app" && name != "web" && name != "reverb" {
+		if name != "app" && name != "web" && name != "reverb" && name != harnessService {
 			out = append(out, name)
 		}
 	}
@@ -619,6 +663,19 @@ func (service *Service) observeRelease(ctx context.Context, config instance.Conf
 		}
 	}
 }
+
+// Single-stack sites run workers and the scheduler as root, and releases before
+// 3.3.1 leave their log files writable by root only. Slots and restored HTTP run
+// as UID 33 and answer 500 when they cannot append to the log. The application
+// must be stopped. Files that UID 33 already owns are not touched.
+func (service *Service) ownStorage(ctx context.Context, config instance.Config) error {
+	if err := service.command(ctx, config, "run", "--rm", "--no-deps", "--user", "0:0", "--entrypoint", "find", "init",
+		"/var/www/html/storage", "!", "-user", "33", "-exec", "chown", "-h", "33:33", "{}", "+"); err != nil {
+		return fmt.Errorf("give the application its storage files: %w", err)
+	}
+	return nil
+}
+
 func (service *Service) prepareViews(config instance.Config) error {
 	path := filepath.Join(service.instanceDirectory(config.ID), "slots", config.ActiveSlot, "views")
 	if err := safeDirectory(path, 0755); err != nil {
@@ -629,17 +686,51 @@ func (service *Service) prepareViews(config instance.Config) error {
 	}
 	return os.Chown(path, 33, 33)
 }
+
+// A slot's compiled views are not part of a recovery point. When a later release
+// has used the slot since, Blade keeps serving its pages, because they are newer
+// than the restored sources. The application compiles what it needs again.
+// Only the contents go: stopped containers of the slot mount the directory.
+func (service *Service) clearViews(config instance.Config) error {
+	if config.Layout != LayoutBlueGreen {
+		return nil
+	}
+	if err := service.prepareViews(config); err != nil {
+		return err
+	}
+	path := filepath.Join(service.instanceDirectory(config.ID), "slots", config.ActiveSlot, "views")
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(path, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (service *Service) ensureSlotFree(ctx context.Context, config instance.Config, slot string) error {
 	if !validSlot(slot) || slot == config.ActiveSlot {
 		return errors.New("candidate slot is not inactive")
 	}
-	project := "geoflow-" + config.ID + "-" + slot
+	busy := errors.New("inactive slot still has running containers; finish draining before reusing it")
 	var out limitedBuffer
-	if err := service.runner().Run(ctx, nil, &out, "docker", "ps", "--filter", "label=com.docker.compose.project="+project, "--format={{.ID}}"); err != nil {
+	if err := service.runner().Run(ctx, nil, &out, "docker", "ps", "--filter", "label=com.docker.compose.project="+slotProject(config.ID, slot), "--format={{.ID}}"); err != nil {
 		return err
 	}
 	if strings.TrimSpace(out.String()) != "" {
-		return errors.New("inactive slot still has running containers; finish draining before reusing it")
+		return busy
+	}
+	// A slot from an earlier version can run under the site's own project name.
+	// Its containers still record the slot's Compose file.
+	var files bytes.Buffer
+	if err := service.runner().Run(ctx, nil, &files, "docker", "ps", `--format={{.Label "com.docker.compose.project.config_files"}}`); err != nil {
+		return err
+	}
+	if strings.Contains(files.String(), filepath.Join(service.instanceDirectory(config.ID), "slots", slot)+string(filepath.Separator)) {
+		return busy
 	}
 	return nil
 }
