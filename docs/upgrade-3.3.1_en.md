@@ -39,6 +39,8 @@ For sites that GEOFlow Updater already manages. The paired release is Core `3.3.
 
    While the site is stopped, and before the recovery point, the Updater gives UID 33 every file in `storage/` that the application does not own. The application can then keep writing to logs that earlier versions wrote as root.
 
+   This upgrade also replaces the database and Redis containers once, on the same data directories: PostgreSQL moves to 18.7 (16.16 for the 16 series) and Redis to 8.12.2 (7.4.12 for the 7 series). No export, import or index rebuild is needed. Restoring the recovery point from before the upgrade brings the earlier versions back as well.
+
 4. Start a task and confirm that it generates an article.
 
 ## Rejected previews

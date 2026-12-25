@@ -27,6 +27,10 @@ Paired with GEOFlow 3.3.1, release sequence 5. The updater protocol stays at 5.
 
 ### Changed
 
+- The signed release runs PostgreSQL 18.7 or 16.16 with pgvector 1.0.0, and Redis 8.12.2 or 7.4.12. Earlier releases pinned PostgreSQL 18.6 or 16.15 with pgvector 0.8.6, and Redis 8.10.1 or 7.4.11.
+  - The new versions contain upstream security fixes. The PostgreSQL images stay on the same Debian release, so text sorting and indexes do not change.
+  - Sites that recently pulled the default image tags of GEOFlow already run these versions. The earlier pins could not take them over at enrollment: Redis 8.10 does not start on data written by Redis 8.12, and PostgreSQL 18.6 creates backups of an 18.7 database that cannot be restored.
+  - Managed sites change over during the maintenance upgrade. PostgreSQL and Redis are replaced once, on the same data. Restoring an earlier recovery point also brings back the images it was created with.
 - The public ingress answers 404 for internal AI workspace callbacks.
 - On sites that still use the single-stack layout, only `init` builds the shared view cache at startup. Containers that rebuilt it at the same time could delete each other's files.
 - Host acceptance starts from the currently published release instead of GEOFlow 3.1.0. The evidence check `official-310-baseline` is now `official-signed-baseline`.

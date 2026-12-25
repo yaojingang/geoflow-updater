@@ -176,10 +176,10 @@ jobs:
             --arg source_commit "$GEOFLOW_SOURCE_COMMIT" \
             --arg app_image "ghcr.io/yaojingang/geoflow-app@$APP_DIGEST" \
             --arg web_image "ghcr.io/yaojingang/geoflow-web@$WEB_DIGEST" \
-            --arg postgres_16_image "pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b" \
-            --arg postgres_18_image "pgvector/pgvector@sha256:2ba9ca5f2e7daa0f0e7723cba1ee9167bab54efd3640516a44ac1a928dd67e7a" \
-            --arg redis_7_image "redis@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf" \
-            --arg redis_8_image "redis@sha256:becdda6c7f4b3fb42e42fd7f120bbf5c54c4caaaf16f26da24e4563d2c1f0576" \
+            --arg postgres_16_image "pgvector/pgvector@sha256:074426f828739ebf16d1f67451d784117337662be1b699f255346cfbfbb7f281" \
+            --arg postgres_18_image "pgvector/pgvector@sha256:a4ef0e037c156e06c65a59e5633ef42cb70bf7c4008a48b2d36ebad76aa34784" \
+            --arg redis_7_image "redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe" \
+            --arg redis_8_image "redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2" \
             --arg version_target "releases/$GEOFLOW_VERSION/version.json" \
             --arg upgrade_plan_target "releases/$GEOFLOW_VERSION/upgrade-plan.json" \
             --argjson minimum_protocol "$minimum_protocol" \
