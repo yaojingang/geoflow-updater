@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -33,6 +34,8 @@ type releaseTransaction struct {
 	SourceVersion     []byte          `json:"source_version"`
 	RecoveryPointID   string          `json:"recovery_point_id,omitempty"`
 	TrafficOpened     bool            `json:"traffic_opened"`
+	SourceReopened    bool            `json:"source_reopened,omitempty"`
+	UnchangedRestore  string          `json:"unchanged_restore,omitempty"`
 	LayoutStarted     bool            `json:"layout_started"`
 	WorkersHandedOver bool            `json:"workers_handed_over"`
 	OldIngressWorkers []string        `json:"old_ingress_workers,omitempty"`
@@ -301,7 +304,14 @@ func (service *Service) ExecuteRelease(ctx context.Context, id string, release m
 			}
 		}
 		if tx.Strategy == managed.StrategyMaintenance {
-			if err := step("quiesce", func() error { return service.Quiesce(ctx, id) }); err != nil {
+			if err := step("quiesce", func() error {
+				if err := service.Quiesce(ctx, id); err != nil {
+					return err
+				}
+				// Before the recovery point, so a failure here reopens the
+				// unchanged site and the backup holds the corrected ownership.
+				return service.ownStorage(ctx, config)
+			}); err != nil {
 				return err
 			}
 			if err := step("backup", func() error {
@@ -357,7 +367,7 @@ func (service *Service) ExecuteRelease(ctx context.Context, id string, release m
 			if err := service.prepareViews(candidate); err != nil {
 				return err
 			}
-			if err := service.startServices(ctx, candidate, "app", "reverb", "web"); err != nil {
+			if err := service.startRequestServices(ctx, candidate); err != nil {
 				return err
 			}
 			if tx.Strategy == managed.StrategyMaintenance {
@@ -418,7 +428,7 @@ func (service *Service) ExecuteRelease(ctx context.Context, id string, release m
 				if err := service.waitIngressWorkers(ctx, candidate, tx.OldIngressWorkers); err != nil {
 					return err
 				}
-				return service.drainServices(ctx, config, "web", "reverb", "app")
+				return service.drainRequestServices(ctx, config, "web", "reverb", "app")
 			}); err != nil {
 				return err
 			}
@@ -529,7 +539,7 @@ func (service *Service) ReconcileRelease(ctx context.Context, id, operationID st
 			return service.failRelease(ctx, &tx, err, nil), true
 		}
 		if err := service.waitIngressWorkers(ctx, tx.Candidate, tx.OldIngressWorkers); err == nil {
-			if err := service.drainServices(ctx, tx.Source, "web", "reverb", "app"); err == nil {
+			if err := service.drainRequestServices(ctx, tx.Source, "web", "reverb", "app"); err == nil {
 				tx.Status = update.StatusSucceeded
 				tx.Stage = "succeeded"
 				tx.Error = ""
@@ -552,6 +562,41 @@ func (service *Service) activateSlot(config instance.Config, version []byte) err
 	}
 	return replaceContents(filepath.Join(service.instanceDirectory(config.ID), "instance.yml"), data, 0640)
 }
+
+// The AI workspace runtime answers requests from app, so it opens before traffic
+// reaches a slot and closes after the last request. Releases before 3.3.1 do not
+// declare it.
+const harnessService = "harness"
+
+func declaresHarness(path string) (bool, error) {
+	names, err := applicationServices(path)
+	return slices.Contains(names, harnessService), err
+}
+
+func (service *Service) startRequestServices(ctx context.Context, config instance.Config) error {
+	names := []string{"app", "reverb", "web"}
+	harness, err := declaresHarness(config.ComposeFile)
+	if err != nil {
+		return err
+	}
+	if harness {
+		names = append(names, harnessService)
+	}
+	return service.startServices(ctx, config, names...)
+}
+
+// Open harness answers call back into web and app, so harness drains first.
+func (service *Service) drainRequestServices(ctx context.Context, config instance.Config, names ...string) error {
+	harness, err := declaresHarness(config.ComposeFile)
+	if err != nil {
+		return err
+	}
+	if harness {
+		names = append([]string{harnessService}, names...)
+	}
+	return service.drainServices(ctx, config, names...)
+}
+
 func backgroundServices(path string) ([]string, error) {
 	names, err := applicationServices(path)
 	if err != nil {
@@ -559,7 +604,7 @@ func backgroundServices(path string) ([]string, error) {
 	}
 	out := []string{}
 	for _, name := range names {
-		if name != "app" && name != "web" && name != "reverb" {
+		if name != "app" && name != "web" && name != "reverb" && name != harnessService {
 			out = append(out, name)
 		}
 	}
@@ -619,6 +664,19 @@ func (service *Service) observeRelease(ctx context.Context, config instance.Conf
 		}
 	}
 }
+
+// Single-stack sites run workers and the scheduler as root, and releases before
+// 3.3.1 leave their log files writable by root only. Slots and restored HTTP run
+// as UID 33 and answer 500 when they cannot append to the log. The application
+// must be stopped. Files that UID 33 already owns are not touched.
+func (service *Service) ownStorage(ctx context.Context, config instance.Config) error {
+	if err := service.command(ctx, config, "run", "--rm", "--no-deps", "--user", "0:0", "--entrypoint", "find", "init",
+		"/var/www/html/storage", "!", "-user", "33", "-exec", "chown", "-h", "33:33", "{}", "+"); err != nil {
+		return fmt.Errorf("give the application its storage files: %w", err)
+	}
+	return nil
+}
+
 func (service *Service) prepareViews(config instance.Config) error {
 	path := filepath.Join(service.instanceDirectory(config.ID), "slots", config.ActiveSlot, "views")
 	if err := safeDirectory(path, 0755); err != nil {

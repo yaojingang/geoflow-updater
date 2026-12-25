@@ -232,7 +232,7 @@ func (service *Service) restoreApplication(ctx context.Context, tx *releaseTrans
 	if err := service.drainBackground(ctx, tx.Candidate); err != nil {
 		return err
 	}
-	if err := service.startServices(ctx, tx.Source, "app", "reverb", "web"); err != nil {
+	if err := service.startRequestServices(ctx, tx.Source); err != nil {
 		return err
 	}
 	if err := service.waitHTTP(ctx, tx.Source); err != nil {
@@ -258,11 +258,19 @@ func (service *Service) restoreApplication(ctx context.Context, tx *releaseTrans
 	if err := service.waitIngressWorkers(ctx, tx.Source, workers); err != nil {
 		return err
 	}
-	return service.drainServices(ctx, tx.Candidate, "web", "app")
+	return service.drainRequestServices(ctx, tx.Candidate, "web", "app")
 }
 func (service *Service) restoreBeforeTraffic(ctx context.Context, tx *releaseTransaction) error {
 	if tx.TrafficOpened {
 		return errors.New("traffic may have resumed; start a new explicit data recovery")
+	}
+	// The update removes source containers itself, so only a start that is visible
+	// counts here. The site then stays held after its data is restored.
+	if !tx.SourceReopened && service.inspectSource(ctx, tx) == sourceStarted {
+		tx.SourceReopened = true
+		if err := service.saveTransaction(tx); err != nil {
+			return fmt.Errorf("persist restore evidence: %w", err)
+		}
 	}
 	inspector := tx.Source
 	if tx.LayoutStarted {

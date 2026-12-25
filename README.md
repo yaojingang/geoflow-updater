@@ -32,7 +32,7 @@ The Laravel update executor is retired. Its database records remain available as
 
 Enrollment requires the installed `version.json` to match the signed managed release. The first handover therefore attaches the updater to an already matching release. Later releases use the transactional update path.
 
-Updater `0.4.0` is paired with GEOFlow `3.1.0`. Once the signed source points to 3.1.0, unenrolled 3.0.0 sites must first upgrade Core during maintenance, then enroll. Existing enrolled 3.0.0 sites upgrade the updater first and confirm the first maintenance plan through the host CLI; the older admin UI cannot send that confirmation. Follow the [3.1 upgrade instructions](https://github.com/yaojingang/GEOFlow/blob/main/docs/deployment/GEOFLOW_V3_1_UPGRADE_en.md).
+Updater `0.6.0` is paired with GEOFlow `3.3.1` (release sequence `5`). Managed 3.2.1 sites install Updater 0.6.0 first, then confirm the maintenance plan. Unmanaged sites must first upgrade Core to the version that the signed source points to, during a maintenance window, and then enroll. Follow the [3.3.1 upgrade instructions](https://github.com/yaojingang/GEOFlow/blob/main/docs/deployment/GEOFLOW_V3_3_1_UPGRADE_en.md) for Core and [upgrading a managed site to 3.3.1](docs/upgrade-3.3.1_en.md) for the host. Changes in each version are listed in the [changelog](CHANGELOG.md).
 
 For planned installation, maintenance conversion, online updates and recovery commands, see the [blue/green deployment guide](docs/blue-green-deployment.md).
 
@@ -79,9 +79,12 @@ sudo geoflow-updater backup --instance primary
 sudo geoflow-updater verify --instance primary
 sudo geoflow-updater recovery-points --instance primary
 sudo geoflow-updater rollback --instance primary --recovery-point RECOVERY_POINT_ID
+# Only when a restored site stays read-only: review the plan, then apply it.
+sudo geoflow-updater reopen --instance primary --dry-run
+sudo geoflow-updater reopen --instance primary --plan-sha256 PLAN_SHA256
 ```
 
-An update resolves TUF metadata and signed targets, pulls immutable image digests, and creates a recovery point before maintenance migrations or deployment activation. Create and verify a separate backup before the update so there is a recovery point if interruption occurs before the update checkpoint. On startup, a recorded service-resume boundary allows the updater to resume and verify services. When that boundary is missing, it retains the operation as `recovery_required` and requires an administrator to select and authorize a recovery point. The status socket stays available and reconciliation uses bounded backoff. Complete recovery restores HTTP for reads and fresh logins, with business writes and background work held.
+An update resolves TUF metadata and signed targets, pulls immutable image digests, and creates a recovery point before maintenance migrations or deployment activation. Create and verify a separate backup before the update so there is a recovery point if interruption occurs before the update checkpoint. On startup, a recorded service-resume boundary allows the updater to resume and verify services. When that boundary is missing, it retains the operation as `recovery_required` and requires an administrator to select and authorize a recovery point. The status socket stays available and reconciliation uses bounded backoff. If the site never ran after the recovery point, a complete recovery returns it to normal service. Otherwise it restores HTTP for reads and fresh logins, with business writes and background work held until a host administrator [reopens the site](docs/reopen-after-restore_en.md).
 
 Recovery points include a PostgreSQL custom-format dump, the complete `storage/` tree, the stopped Redis data directory, `.env.prod`, `version.json`, and updater-owned deployment files. File ownership and permissions are preserved. Every artifact and directory archive is verified and staged before restoration mutates configuration or data. Nested mounts are rejected to keep external datasets outside backup and cleanup operations. Five recovery points are retained by default: one slot protects the newest pre-update checkpoint when present, and the remaining slots keep the newest points. A selected point receives a full integrity check before the deployment enters maintenance mode.
 

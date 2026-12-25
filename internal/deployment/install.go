@@ -115,7 +115,9 @@ func (service *Service) Install(ctx context.Context, request InstallRequest) (In
 		if err := service.chown(filepath.Join(request.Root, ".env.prod"), 33, 33); err != nil {
 			return empty, err
 		}
-		for _, relative := range []string{"storage", "storage/app", "storage/app/public", "storage/app/public/uploads/images", "storage/app/private", "storage/app/tmp", "storage/framework", "storage/framework/cache/data", "storage/framework/sessions", "storage/framework/views", "storage/logs"} {
+		// List every parent too: safeDirectory leaves the parents it creates to root,
+		// and the application adds its own folders beneath them.
+		for _, relative := range []string{"storage", "storage/app", "storage/app/public", "storage/app/public/uploads", "storage/app/public/uploads/images", "storage/app/private", "storage/app/tmp", "storage/framework", "storage/framework/cache", "storage/framework/cache/data", "storage/framework/sessions", "storage/framework/views", "storage/logs"} {
 			path := filepath.Join(request.Root, relative)
 			if err := safeDirectory(path, 0755); err != nil {
 				return empty, err
@@ -212,7 +214,7 @@ func (service *Service) Install(ctx context.Context, request InstallRequest) (In
 		if _, err := (authorization.Service{StateDir: service.StateDir}).Provision(request.InstanceID); err != nil {
 			return empty, err
 		}
-		if err := service.startServices(ctx, candidate, "app", "reverb", "web"); err != nil {
+		if err := service.startRequestServices(ctx, candidate); err != nil {
 			return empty, err
 		}
 		if err := service.waitHTTP(ctx, candidate); err != nil {

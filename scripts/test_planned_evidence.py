@@ -27,7 +27,7 @@ def complete():
         evidence['architectures'][platform] = {
             'result': 'pass', 'evidence_link': 'https://github.com/yaojingang/geoflow-updater/actions/runs/456',
             'container': {**common, 'verification_scope': gate.CONTAINER_SCOPE, 'checks': sorted(gate.CONTAINER_CHECKS)},
-            'hosts': {scenario: {**common, 'mode': 'upgrade' if scenario.startswith('crash-') else scenario,
+            'hosts': {scenario: {**common, 'mode': scenario if scenario in ('upgrade', 'install', 'online', 'enrollment') else 'upgrade',
                                 'scenario': scenario, 'checks': [{'id': name, 'status': 'pass'} for name in sorted(required)]}
                       for scenario, required in gate.HOST_CHECKS.items()}}
     return evidence, copy.deepcopy(candidate)
@@ -108,6 +108,8 @@ class EvidenceTests(unittest.TestCase):
             'mixed harness': lambda e: e['architectures']['linux-arm64']['hosts']['crash-upgrade'].update(harness_commit='c' * 40),
             'missing hold evidence': lambda e: e['architectures']['linux-amd64']['hosts']['crash-observe'].update(
                 checks=[{'id': key, 'status': 'pass'} for key in sorted(gate.HOST_CHECKS['crash-observe'] - gate.HELD_CHECKS)]),
+            'contradictory reopening evidence': lambda e: e['architectures']['linux-amd64']['hosts']['crash-workers']['checks'].append(
+                {'id': 'unchanged-site-reopened', 'status': 'pass'}),
             'contradictory hold evidence': lambda e: e['architectures']['linux-amd64']['hosts']['crash-workers']['checks'].append(
                 {'id': 'pre-checkpoint-resumed', 'status': 'pass'}),
             'different source': lambda e: e['candidate']['updater'].update(commit='b' * 40),
@@ -121,7 +123,21 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaises((ValueError, KeyError)):
                     gate.validate(evidence, candidate, approved=True)
 
-    def test_crash_evidence_requires_an_explicit_held_restore_on_both_sides_of_the_checkpoint(self):
+    def test_recovery_evidence_requires_a_writable_site_and_another_upgrade(self):
+        confirmed = {'protocol-5-hold-after-restart', 'protocol-5-credentials-invalidated', 'reopen-preview', 'confirmed-reopen'}
+        for scenario, required in {
+            'upgrade': confirmed | {'upgrade-after-recovery'},
+            'failed-upgrade': {'unchanged-site-reopened', 'failed-upgrade-recovered', 'upgrade-after-recovery'},
+        }.items():
+            for missing in sorted(required):
+                with self.subTest(scenario=scenario, missing=missing):
+                    evidence, candidate = complete()
+                    checks = evidence['architectures']['linux-arm64']['hosts'][scenario]['checks']
+                    checks[:] = [check for check in checks if check['id'] != missing]
+                    with self.assertRaisesRegex(ValueError, 'Required host checks missing'):
+                        gate.validate(evidence, candidate, approved=True)
+
+    def test_crash_evidence_requires_the_matching_reopening_on_both_sides_of_the_checkpoint(self):
         required_by_scenario = {
             'crash-retain-assets': {'manual-recovery-point'},
             'crash-quiesce': {'manual-recovery-point'},
@@ -135,9 +151,11 @@ class EvidenceTests(unittest.TestCase):
             'crash-observe': {'update-recovery-point'},
             'crash-recovery-backoff': {'update-recovery-point', 'rollback-backoff-held'},
         }
+        unchanged = {'crash-upgrade', 'crash-layout', 'crash-recovery-backoff'}
         for scenario, specific in required_by_scenario.items():
-            required = specific | {'maintenance-interruption-held', 'explicit-data-restore',
-                                   'protocol-5-hold-after-restart', 'protocol-5-credentials-invalidated'}
+            required = specific | {'maintenance-interruption-held', 'explicit-data-restore'} | (
+                {'unchanged-site-reopened', 'reopened-after-restart'} if scenario in unchanged else
+                {'protocol-5-hold-after-restart', 'protocol-5-credentials-invalidated', 'reopen-preview', 'confirmed-reopen'})
             for missing in sorted(required):
                 with self.subTest(scenario=scenario, missing=missing):
                     evidence, candidate = complete()
@@ -165,7 +183,7 @@ class EvidenceTests(unittest.TestCase):
             assembled = gate.assemble(root, 'https://github.com/yaojingang/geoflow-updater/actions/runs/456',
                                       evidence['harness_commit'])
             self.assertNotIn('private diagnostics', json.dumps(assembled))
-            self.assertEqual(sum(len(architecture['hosts']) for architecture in assembled['architectures'].values()), 30)
+            self.assertEqual(sum(len(architecture['hosts']) for architecture in assembled['architectures'].values()), 32)
             for approval in assembled['approvals'].values():
                 approval.update(name='Named release reviewer', decision='approved')
             gate.validate(assembled, candidate, approved=True)

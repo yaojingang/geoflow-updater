@@ -37,11 +37,13 @@ SOCKET = '/run/geoflow-updater/geoflow-updater.sock'
 REPO = Path(__file__).resolve().parent.parent
 CONTROL = STATE / 'recovery-control/primary'
 PUBLIC_URL = 'http://localhost:18080'
+# The stable release that tuf/repository currently publishes. Move this forward
+# after every publication; a stale value stops all upgrade and crash scenarios.
 LEGACY_BASELINE = {
-    'schema_version': 3, 'minimum_updater_protocol': 3, 'release_sequence': 3, 'version': '3.1.0',
-    'source_commit': '6c963783bbf49f0b5ec9d0121a924ee54005b60d',
-    'app_image': 'ghcr.io/yaojingang/geoflow-app@sha256:94c01bfd52941cf48ad9693fce30fc571c29353189fb5e128d0e0752daa36448',
-    'upgrade_plan_target': 'releases/3.1.0/upgrade-plan.json',
+    'schema_version': 3, 'minimum_updater_protocol': 5, 'release_sequence': 4, 'version': '3.2.1',
+    'source_commit': '4bac61bd8c574a1878e3750ae0f59fd22bb28746',
+    'app_image': 'ghcr.io/yaojingang/geoflow-app@sha256:9bf302be10af82b51351725cb2e68caffd94a25ebcd894b24dfa736186725139',
+    'upgrade_plan_target': 'releases/3.2.1/upgrade-plan.json',
 }
 CRASH_STAGES = {
     'retain-assets': False, 'quiesce': False, 'scheduler-freeze': False, 'backup': False,
@@ -49,10 +51,11 @@ CRASH_STAGES = {
     'workers': True, 'observe': True, 'recovery-backoff': True,
 }
 MODES = ('upgrade', 'install', 'online', 'enrollment')
-SCENARIOS = (*MODES, *('crash-' + stage for stage in CRASH_STAGES))
+SCENARIOS = (*MODES, 'failed-upgrade', *('crash-' + stage for stage in CRASH_STAGES))
 BACKGROUND_ROLES = {
     'queue', 'knowledge-queue', 'scheduler', 'reverb', 'ai-quality-queue',
-    'ai-quality-backfill-queue', 'ai-optimization-queue',
+    'ai-quality-backfill-queue', 'ai-quality-deadlines-queue', 'ai-optimization-queue',
+    'generation-queue', 'harness',
 }
 QUEUE_PROBE_KEY = 'geoflow-rehearsal:queues:release-acceptance:delayed'
 QUEUE_PROBE_VALUE = 'geoflow-rehearsal-held-payload'
@@ -255,6 +258,20 @@ class Rehearsal:
         require(report['status'] == 'pass', 'Doctor failed: ' + label)
         self.public_health()
 
+    def verify_candidate_services(self):
+        roles = set(self.run('/usr/bin/docker', 'ps', '--format',
+                             '{{.Label "com.docker.compose.service"}}', log=False).splitlines())
+        require(BACKGROUND_ROLES <= roles, 'Candidate services are not running: ' + ', '.join(sorted(BACKGROUND_ROLES - roles)))
+        foreign = self.run('/usr/bin/docker', 'exec', self.container('app'), 'find', '/var/www/html/storage', '!', '-user', '33')
+        require(not foreign, 'The application does not own its storage files')
+        for prefix in ['', '/index.php']:
+            try:
+                with urllib.request.urlopen(PUBLIC_URL + prefix + '/internal/ai-harness/sessions', timeout=15) as response:
+                    status = response.status
+            except urllib.error.HTTPError as error:
+                status = error.code
+            require(status == 404, 'Internal AI workspace callbacks are reachable through the public ingress')
+
     def public_health(self):
         with urllib.request.urlopen(PUBLIC_URL + '/up', timeout=15) as response:
             require(response.status == 200, 'Public health failed')
@@ -278,8 +295,10 @@ class Rehearsal:
         else:
             self.session(label)
 
-    def core_api(self, method, endpoint, *, payload=None, token=None, expected=200):
+    def core_api(self, method, endpoint, *, payload=None, token=None, epoch=None, expected=200):
         headers = {'Accept': 'application/json'}
+        if epoch is not None:
+            headers['X-GEOFlow-Recovery-Epoch'] = epoch
         if token is not None:
             headers['Authorization'] = 'Bearer ' + token
         data = None
@@ -426,7 +445,7 @@ class Rehearsal:
         else:
             require(all(baseline.get(key) == value for key, value in LEGACY_BASELINE.items()) and
                     baseline['release_sequence'] < self.manifest['release_sequence'],
-                    'Expected the official Core 3.1.0 sequence-3 baseline')
+                    'Expected the official signed Core baseline ' + LEGACY_BASELINE['version'])
         self.repository(repository)
         if not same_candidate:
             self.source_plan = read_json(target(repository, baseline['upgrade_plan_target']))
@@ -488,8 +507,11 @@ class Rehearsal:
         self.login(self.admin_password)
         self.baseline = baseline
         if not same_candidate:
-            require(self.query('SELECT count(*) FROM migrations;') == '152', 'Official 3.1.0 migration count differs')
-            self.record('official-310-baseline', 'Official signed Core 3.1.0 image and sequence 3 started with 152 migrations')
+            migrations = {item['name'] for item in self.source_plan['migrations']}
+            require(set(self.query('SELECT migration FROM migrations;').splitlines()) == migrations,
+                    'Official baseline migrations differ from its signed plan')
+            self.record('official-signed-baseline', 'Official signed Core {version} image and sequence {release_sequence} started with '
+                        .format(**LEGACY_BASELINE) + f'{len(migrations)} migrations')
         self.record('legacy-enrollment', 'Existing deployment enrolled and started with signed images on PostgreSQL 18 / Redis 8')
 
     def unmanaged_candidate(self, baseline):
@@ -597,6 +619,35 @@ class Rehearsal:
                     'Source token could not read before restoration')
             require(self.redis('ZADD', QUEUE_PROBE_KEY, '4102444800', QUEUE_PROBE_VALUE) == '1',
                     'Delayed queue fixture was not created')
+            self.unfinished_work()
+
+    def unfinished_work(self):
+        """An active task and a waiting delivery, both too far in the future to run during the rehearsal."""
+        def insert(table, **values):
+            return int(self.query('INSERT INTO ' + table + ' (' + ', '.join(values) + ') VALUES (' +
+                                  ', '.join(values.values()) + ') RETURNING id;').split()[0])
+        later = "'2099-01-01 00:00:00'"
+        task = insert('tasks', name="'Rehearsal task'", status="'active'", schedule_enabled='1', next_run_at=later,
+                      next_publish_at=later, publish_scope="'local_and_distribution'", ai_quality_retrieval_mode="'knowledge_broad'")
+        category = insert('categories', name="'Rehearsal'", slug="'rehearsal'")
+        author = insert('authors', name="'Rehearsal'")
+        channel = insert('distribution_channels', name="'Rehearsal'", domain="'rehearsal.invalid'",
+                         endpoint_url="'https://rehearsal.invalid'", status="'active'")
+        article = insert('articles', title="'Rehearsal'", slug="'rehearsal'", content="'Rehearsal content.'", category_id=str(category),
+                         author_id=str(author), task_id=str(task), status="'published'", review_status="'approved'",
+                         publication_intent="'none'", published_at='now()')
+        fence = {'origin': 'automatic', 'task_id': task, **{key: int(self.query(f'SELECT {key} FROM {table} WHERE id={row};'))
+                 for key, table, row in [('workflow_version', 'articles', article), ('automation_version', 'tasks', task)]}}
+        delivery = insert('article_distributions', article_id=str(article), distribution_channel_id=str(channel),
+                          idempotency_key="'rehearsal-delivery'", status="'queued'", next_retry_at=later,
+                          remote_meta="'" + json.dumps({'workflow_fence': fence}) + "'")
+        self.unfinished = {'task': task, 'delivery': delivery}
+        self.assert_unfinished_work('active', 'queued')
+
+    def assert_unfinished_work(self, task, delivery):
+        require(self.query(f"SELECT status FROM tasks WHERE id={self.unfinished['task']};") == task and
+                self.query(f"SELECT status || ':' || attempt_count FROM article_distributions WHERE id={self.unfinished['delivery']};") ==
+                delivery + ':0', f'Expected a task that is {task} and a delivery that is {delivery} and was never sent')
 
     def corrupt(self, label, config=False):
         self.query("UPDATE geoflow_rehearsal_markers SET value='changed' WHERE id=1;")
@@ -673,7 +724,85 @@ class Rehearsal:
         self.record('protocol-5-read-only', 'Fresh administrator and API login read the restored site; a business write was rejected without modifying data')
         self.save('recovery-state-' + label + '.json', state)
 
-    def verify_after_restart(self):
+    def assert_writable(self, label):
+        self.reset_browser()
+        self.login(self.admin_password, read_only=True)
+        name = 'Rehearsal ' + label
+        payload = {'name': name, 'slug': 'rehearsal-' + label}
+        token = self.core_token()
+        # Core rejects a client that still names the generation from before the recovery.
+        stale = self.core_api('POST', 'materials/categories', payload=payload, token=token,
+                              epoch=self.source_recovery_state['epoch'], expected=409)
+        require(stale.get('error', {}).get('code') == 'recovery_epoch_conflict', 'A client from before the recovery could write')
+        created = self.core_api('POST', 'materials/categories', payload=payload, token=token,
+                                epoch=self.recovery_state()['epoch'], expected=201)
+        require(created.get('success') is True and
+                self.query("SELECT count(*) FROM categories WHERE name='" + name + "';") == '1', 'The reopened site did not store a write')
+
+    def assert_background_running(self, label):
+        caps = self.api('GET', 'capabilities', protocol=2)
+        require(caps.get('background_status') == 'ready' and caps.get('recovery', {}).get('phase') == 'ready',
+                'Updater still reports a held recovery')
+        roles = set(self.run('/usr/bin/docker', 'ps', '--format',
+                             '{{.Label "com.docker.compose.service"}}', log=False).splitlines())
+        require({'app', 'web', 'postgres', 'redis', 'queue', 'scheduler', 'reverb'} <= roles, 'Reopening left services stopped')
+        self.healthy(label)
+
+    def verify_reopened(self, label, reason, transaction, point):
+        """The restored site accepts writes and runs its background work in a new generation."""
+        epoch = self.restore_attempts()[-1]['epoch']
+        record = read_json(CONTROL / 'reopenings' / (epoch + '.json'))
+        state = self.recovery_state()
+        authority = read_json(CONTROL / 'authority.json')
+        require(state.get('phase') == 'ready' and state.get('transaction_id') is None and authority.get('state') == state and
+                state.get('host_id') == self.source_recovery_state['host_id'] and
+                state.get('epoch') == record.get('next_epoch') not in [epoch, self.source_recovery_state['epoch']] and
+                record.get('reason') == reason and record.get('transaction_id') == transaction and record.get('point_id') == point,
+                'Reopening did not commit one new generation for the restored point')
+        self.core_api('GET', 'tasks', token=self.source_token, expected=401)
+        self.assert_session_rejected(self.source_browser, 'A pre-restore administrator session still had access')
+        self.assert_background_running('reopened-' + label)
+        self.assert_writable(label)
+        self.save('reopening-' + label + '.json', record)
+
+    def verify_unchanged_site_reopened(self, label, transaction, point):
+        self.assert_unfinished_work('active', 'queued')
+        require(self.redis('ZRANGE', QUEUE_PROBE_KEY, '0', '-1') == QUEUE_PROBE_VALUE, 'Queued work of an unchanged site was not kept')
+        self.verify_reopened(label, 'source_unchanged', transaction, point)
+        self.record('unchanged-site-reopened', 'Traffic never opened after the recovery point, so the restored site returned to service with its queued work')
+
+    def reopen_confirmed(self, label):
+        """The site ran after the recovery point. A host administrator reviews and applies the exact plan."""
+        state = self.recovery_state()
+        authority = read_json(CONTROL / 'authority.json')
+        plan = json.loads(self.run('geoflow-updater', 'reopen', '--dry-run', '--json'))
+        actions = {item['name']: item['ids'] for item in plan['actions']}
+        require(self.recovery_state() == state and plan['source_unchanged'] is False and
+                actions['pause_tasks'] == [self.unfinished['task']] and actions['fail_deliveries'] == [self.unfinished['delivery']],
+                'The preview changed the site or did not name the unfinished work')
+        self.assert_unfinished_work('active', 'queued')
+        rejected = subprocess.run(['geoflow-updater', 'reopen', '--plan-sha256', 'f' * 64], env=self.environment, capture_output=True)
+        require(rejected.returncode != 0 and self.recovery_state() == state, 'An unreviewed plan reopened the site')
+        self.record('reopen-preview', 'The read-only preview named the unfinished work and another plan was refused')
+        self.run('geoflow-updater', 'reopen', '--plan-sha256', plan['plan_sha256'])
+        self.verify_reopened(label, 'confirmed', state['transaction_id'], authority['point_id'])
+        require(self.redis('EXISTS', QUEUE_PROBE_KEY) == '0', 'Old queued work returned after a confirmed reopening')
+        self.run('geoflow-updater', 'reopen', '--plan-sha256', plan['plan_sha256'])
+        # At least one complete scheduler minute with every worker running.
+        time.sleep(75)
+        self.assert_unfinished_work('paused', 'failed')
+        self.record('confirmed-reopen', 'The approved plan reopened the site; the old task stayed paused and the old delivery was never sent')
+
+    def upgrade_again(self, label):
+        MARKER.unlink(missing_ok=True)
+        self.mutate('updates', 'update', self.preview(), 'upgrade-again')
+        config = self.config()
+        require(config['layout'] == 'blue-green' and config['release_sequence'] == self.manifest['release_sequence'], 'Candidate was not activated')
+        self.healthy('upgrade-again')
+        self.verify_candidate_services()
+        self.record('upgrade-after-recovery', 'The recovered site completed a new upgrade after ' + label)
+
+    def verify_after_restart(self, *, held=True):
         state = self.recovery_state()
         current = self.api('GET', 'operations/current')
         attempts = self.restore_attempts()
@@ -683,15 +812,20 @@ class Rehearsal:
         require(self.api('GET', 'operations/current') == current and self.recovery_state() == state and
                 self.restore_attempts() == attempts,
                 'Completed recovery repeated or changed generation after restart')
+        if not held:
+            self.assert_background_running('after-restart')
+            self.record('reopened-after-restart', 'Restart kept the reopened generation, the operation result and running background services')
+            return
         self.assert_background_held(state)
         self.record('protocol-5-hold-after-restart', 'Restart preserved the recovery generation, operation result and background hold')
 
-    def restored(self, label):
+    def restored(self, label, *, held=True):
         self.assert_fixture_values('baseline')
         for path, digest in self.baseline_hashes.items():
             require(sha(path) == digest, 'Restored file differs: ' + path)
         require(self.query('SELECT migration || \':\' || batch FROM migrations ORDER BY migration;') == self.migrations, 'Migration history not restored')
-        self.verify_recovery_hold(label)
+        if held:
+            self.verify_recovery_hold(label)
         self.record('restored-' + label, 'Data markers, full configuration hashes and migration history match the baseline')
 
     def preview(self):
@@ -705,7 +839,7 @@ class Rehearsal:
                 plan['target_version'] == self.manifest['version'] and
                 plan['upgrade_plan_sha256'] == sha(signed_plan) == self.identity['targets']['upgrade_plan_sha256'] and
                 plan['pending_migrations'] == expected,
-                'The 3.1.0 upgrade plan did not bind the signed target and exact pending migration set')
+                'The upgrade plan did not bind the signed target and exact pending migration set')
         return {'allow_maintenance': True, 'expected_plan_sha256': plan['plan_sha256']}
 
     def verify_legacy_point(self, point, reason):
@@ -881,22 +1015,56 @@ class Rehearsal:
         failed = self.exercise_restore_backoff(point, operation['id'], payload) if block_restore else None
         attempts_before_restore = self.restore_attempts()
         restored = self.explicit_rollback(point, 'recover-' + label, manual=not checkpoint)
-        authority = read_json(CONTROL / 'authority.json')
-        state = self.recovery_state()
         require(restored['status'] == 'succeeded' and restored['kind'] == 'rollback' and restored.get('recovery_point_id') == point and
-                restored['id'] != operation['id'] and (failed is None or restored['id'] != failed['id']) and
-                state['transaction_id'] == restored['id'] and authority.get('point_id') == point,
+                restored['id'] != operation['id'] and (failed is None or restored['id'] != failed['id']),
                 'Restoration did not complete under the explicitly authorized identity')
+        # Only the update's own checkpoint and the stopped source containers prove that nothing
+        # else ran. The candidate stage follows the removal of the old layout's containers.
+        held = not checkpoint or transaction['traffic_opened'] or stage == 'candidate'
         attempts = self.restore_attempts()
-        require(attempts == attempts_before_restore + [
-                {'transaction_id': restored['id'], 'epoch': state['epoch'], 'point_id': point, 'blocked': False}],
+        require(attempts[:-1] == attempts_before_restore and
+                {**attempts[-1], 'epoch': None} == {'transaction_id': restored['id'], 'epoch': None, 'point_id': point, 'blocked': False},
                 'Authorized restoration did not produce exactly one PostgreSQL restore attempt')
+        if held:
+            authority = read_json(CONTROL / 'authority.json')
+            state = self.recovery_state()
+            require(state['transaction_id'] == restored['id'] and authority.get('point_id') == point and
+                    state['epoch'] == attempts[-1]['epoch'], 'The held generation differs from the authorized restoration')
         self.record('explicit-data-restore', 'A new authorized operation restored the selected point under its own recovery generation')
-        self.restored(label)
-        self.verify_after_restart()
+        self.restored(label, held=held)
+        if not held:
+            self.verify_unchanged_site_reopened(label, restored['id'], point)
+        self.verify_after_restart(held=held)
+        if held:
+            self.reopen_confirmed(label)
         require(self.restore_attempts() == attempts, 'Completed restoration was replayed after restart')
         self.save('restore-attempts-' + label + '.json', attempts)
         self.record('crash-' + label, 'SIGKILL at the recorded durable stage; correct recovery policy and restart stability')
+
+    def failed_upgrade(self):
+        """A failed migration step must restore the site and return it to service without a person."""
+        self.current = 'failed-upgrade'
+        self.fixture(recoverable=True)
+        payload = self.preview()
+        MARKER.unlink(missing_ok=True)
+        FAULT.write_text(json.dumps({'stage': 'upgrade', 'after': True, 'fail': True}))
+        FAULT.chmod(0o600)
+        operation = self.api('POST', 'updates', payload, 'update', expected=202)
+        result = self.operation(operation['id'], ['rolled_back'], 'failed-upgrade')
+        FAULT.unlink()
+        point = result.get('recovery_point_id')
+        require(MARKER.exists() and self.restore_attempts()[-1]['transaction_id'] == operation['id'] and
+                self.restore_attempts()[-1]['point_id'] == point, 'The failed upgrade did not restore its own checkpoint')
+        self.verify_legacy_point(point, 'update-to-' + self.manifest['version'])
+        self.restored('failed-upgrade', held=False)
+        self.verify_unchanged_site_reopened('failed-upgrade', operation['id'], point)
+        self.run('systemctl', 'restart', 'geoflow-updater')
+        self.wait_for_agent()
+        require(self.api('GET', 'operations/current')['status'] == 'rolled_back' and len(self.restore_attempts()) == 1,
+                'The completed automatic recovery ran again after restart')
+        self.assert_background_running('after-restart')
+        self.record('failed-upgrade-recovered', 'A failed upgrade restored its checkpoint and reopened the site without a person')
+        self.upgrade_again('an automatic recovery')
 
     def upgrade(self):
         self.legacy()
@@ -908,6 +1076,9 @@ class Rehearsal:
             else:
                 self.crash(stage)
             return
+        if self.args.scenario == 'failed-upgrade':
+            self.failed_upgrade()
+            return
         self.current = 'successful-upgrade'
         self.fixture(recoverable=True)
         result = self.mutate('updates', 'update', self.preview(), 'successful-upgrade')
@@ -915,7 +1086,8 @@ class Rehearsal:
         config = self.config()
         require(config['layout'] == 'blue-green' and config['release_sequence'] == self.manifest['release_sequence'], 'Candidate was not activated')
         self.healthy('candidate')
-        self.assert_session_rejected(self.browser, 'A 3.1.0 session without a recovery epoch survived the protocol transition')
+        self.verify_candidate_services()
+        self.assert_session_rejected(self.browser, 'An administrator session from before the upgrade survived it')
         self.reset_browser()
         self.login(self.admin_password, label='after-upgrade')
         target_plan = read_json(self.candidate / 'targets-source' / self.manifest['upgrade_plan_target'])
@@ -931,6 +1103,8 @@ class Rehearsal:
         self.restored('manual-rollback')
         self.verify_after_restart()
         self.record('complete-backup-restore', 'A later manual backup retained the update checkpoint; explicit restore recovered all tested surfaces')
+        self.reopen_confirmed('manual-rollback')
+        self.upgrade_again('a confirmed reopening')
 
     def install(self):
         self.repository(self.candidate / 'tuf/repository')
@@ -952,6 +1126,7 @@ class Rehearsal:
         self.run(*command)
         self.authorize()
         self.healthy('fresh-install')
+        self.verify_candidate_services()
         credentials = (ROOT / 'install-credentials.txt').read_text()
         password = re.search(r'^Password: (.+)$', credentials, re.M)
         require(password is not None, 'Initial administrator credentials missing')
@@ -1001,7 +1176,7 @@ def main():
     parser.add_argument('--scenario', choices=SCENARIOS, help='Run one independently initialized host scenario')
     args = parser.parse_args()
     args.scenario = args.scenario or args.mode
-    if args.scenario != args.mode and not (args.mode == 'upgrade' and args.scenario.startswith('crash-')):
+    if args.scenario != args.mode and not (args.mode == 'upgrade' and args.scenario not in MODES):
         parser.error('scenario does not belong to the selected mode')
     rehearsal = Rehearsal(args)
     success = False

@@ -117,7 +117,38 @@ func TestRedisQuarantinePreservesEveryQueueStateAndIsIdempotent(t *testing.T) {
 	if got := run("PTTL", "geoflow-recovery:"+epoch+":payload:app:queues:custom-state"); got != "-1" {
 		t.Fatalf("quarantine payload may expire: %s", got)
 	}
+	giveBack := extract("return")
+	run("RPUSH", "app:queues:default", "job-added-while-held")
+	if got := run("EVAL", giveBack, "0", epoch); !strings.Contains(got, "live queue exists") {
+		t.Fatalf("returned queue replaced live work: %s", got)
+	}
+	run("DEL", "app:queues:default")
+	if got := run("EVAL", verify, "0", epoch); got != first {
+		t.Fatal("refused return changed the quarantine")
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		if got, want := run("EVAL", giveBack, "0", epoch), []string{"5", "0"}[attempt]; got != want {
+			t.Fatalf("return attempt %d: %s", attempt, got)
+		}
+		if got := run("EVAL", verify, "0", epoch); got != first {
+			t.Fatal("returned queues lost their evidence")
+		}
+	}
+	if run("LRANGE", "app:queues:default", "0", "-1") != "ready-job" || run("ZSCORE", "app:queues:default:delayed", "delayed-job") != "1" || run("GET", "app:queues:custom-state") != "custom-job" {
+		t.Fatal("returned queue content changed")
+	}
+	if ttl := run("PTTL", "app:queues:custom-state"); ttl == "-1" || ttl == "-2" {
+		t.Fatalf("returned state lost its expiry: %s", ttl)
+	}
+	if got := run("KEYS", "geoflow-recovery:"+epoch+":payload:*"); got != "" {
+		t.Fatalf("payloads left in quarantine: %s", got)
+	}
+	run("DEL", "geoflow-recovery:"+epoch+":returned")
+	execute()
 	run("SET", "geoflow-recovery:"+epoch+":payload:app:queues:custom-state", "tampered")
+	if got := run("EVAL", giveBack, "0", epoch); !strings.Contains(got, "quarantine changed") || run("EXISTS", "app:queues:default") != "0" {
+		t.Fatalf("modified quarantine was returned: %s", got)
+	}
 	if got := run("EVAL", verify, "0", epoch); !strings.Contains(got, "quarantine changed") {
 		t.Fatalf("modified quarantine accepted: %s", got)
 	}

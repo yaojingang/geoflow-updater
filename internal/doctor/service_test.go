@@ -16,6 +16,7 @@ type probe struct {
 	commands        map[string]error
 	inspectOutput   string
 	forbiddenOutput string
+	serviceStates   map[string]string
 }
 
 func (fake probe) OperatingSystem() string {
@@ -28,6 +29,9 @@ func (fake probe) CommandOutput(_ context.Context, _ string, arguments ...string
 	}
 	if len(arguments) > 0 && arguments[0] == "ps" {
 		return fake.forbiddenOutput, fake.commands["docker-forbidden"]
+	}
+	if state, ok := fake.serviceStates[arguments[len(arguments)-1]]; ok {
+		return state, nil
 	}
 	if len(arguments) > 0 && arguments[len(arguments)-1] == "--quiet" {
 		return "", fake.commands["managed-compose"]
@@ -86,6 +90,32 @@ func TestDoctorPassesForHealthyLinuxManagedInstance(t *testing.T) {
 	assertCheck(t, report, "release-pins", doctor.StatusPass)
 	assertCheck(t, report, "mutation-authorization", doctor.StatusPass)
 	assertCheck(t, report, "managed-deployment", doctor.StatusPass)
+
+	legacyContainers := strings.Join([]string{
+		"/geoflow-postgres-prod|running|healthy",
+		"/geoflow-redis-prod|running|healthy",
+		"/geoflow-app-prod|running|healthy",
+		"/geoflow-web-prod|running|healthy",
+		"/geoflow-queue-prod|running|none",
+		"/geoflow-knowledge-queue-prod|running|none",
+		"/geoflow-scheduler-prod|running|none",
+		"/geoflow-reverb-prod|running|none",
+	}, "\n")
+	composePath := filepath.Join(instanceDir, "docker-compose.managed.yml")
+	mustWriteFile(t, composePath, "services:\n  generation-queue: {}\n  ai-quality-deadlines-queue: {}\n  harness: {}\n", 0o640)
+	for name, test := range map[string]struct {
+		states map[string]string
+		want   doctor.Status
+	}{
+		"running": {map[string]string{"generation-queue": "running\nrunning\n", "ai-quality-deadlines-queue": "running\n", "harness": "running\n"}, doctor.StatusPass},
+		"absent":  {map[string]string{"generation-queue": "", "ai-quality-deadlines-queue": "running\n", "harness": "running\n"}, doctor.StatusFail},
+		"stopped": {map[string]string{"generation-queue": "running\nexited\n", "ai-quality-deadlines-queue": "running\n", "harness": "running\n"}, doctor.StatusFail},
+	} {
+		added := doctor.Service{StateDir: stateDir, Probe: probe{operatingSystem: "linux", commands: map[string]error{}, inspectOutput: legacyContainers, serviceStates: test.states}}.Run(context.Background(), "primary")
+		t.Log(name)
+		assertCheck(t, added, "managed-deployment", test.want)
+	}
+	mustWriteFile(t, composePath, "services: {}\n", 0o640)
 
 	orphanReport := doctor.Service{
 		StateDir: stateDir,

@@ -24,7 +24,7 @@ Candidate builds push run-specific images and sign an isolated TUF repository. P
 |---|---|
 | Native execution | Linux amd64 on an amd64 VM; Linux arm64 on an arm64 VM; verified archive hashes and candidate identity |
 | Application contract | Fresh migrations, initial administrator setup, backfills, readiness, caches, repeated installation, real ingress switch and streaming |
-| Existing managed site | Enroll the official Core 3.1.0 sequence-3 image, run the signed maintenance upgrade with the exact migration set, convert to two application slots, and verify re-login after the recovery-epoch requirement takes effect |
+| Existing managed site | Enroll the official image of the currently published Core release, run the signed maintenance upgrade with the exact migration set, convert to two application slots, and require a new login. Confirm that every candidate service runs, that the application owns all of its storage files, and that the public ingress hides internal AI workspace callbacks |
 | Current-version enrollment | Start the exact signed candidate as an unmanaged site, enroll it and convert at the same sequence, reject a duplicate conversion, restore the original layout and enrollment identity, then confirm conversion remains blocked while recovery is held |
 | Complete restoration | Change protected data after backup, restore PostgreSQL, Redis, storage, environment, version, instance, release and Compose files, and compare migration history. Verify old credentials fail, fresh credentials can read, business writes are rejected, and queued work stays quarantined |
 | Interrupted upgrade | Use a fresh VM per case. Kill the installed updater at retain-assets, quiesce, scheduler freeze, backup, upgrade, layout, candidate, switch, workers and observe. Check that it holds the interrupted operation, then authorize and verify a full restore |
@@ -46,7 +46,7 @@ This covers enrollment of the currently signed application version. The separate
 
 ## Recovery boundary
 
-The upgrade and crash scenarios verify the official signed Core 3.1.0 source commit and application image, with 152 migrations in the source database. The signed target plan determines the exact pending migration set. The success scenario performs the maintenance upgrade and restores its update checkpoint. The enrollment scenario additionally restores the current candidate's own data and layout.
+The upgrade and crash scenarios start from the release that `tuf/repository` currently publishes. They verify its signed source commit and application image, and require the source database to contain exactly the migrations in its signed plan. `LEGACY_BASELINE` in `planned-host-rehearsal.py` records that identity. Update it after each publication; a unit test fails while the two differ. The signed target plan determines the exact pending migration set. The success scenario performs the maintenance upgrade and restores its update checkpoint. The enrollment scenario additionally restores the current candidate's own data and layout.
 
 Each interruption runs from its own pristine installed host. On restart, an interrupted maintenance upgrade without a durable resume boundary must stay `recovery_required` under the original operation and checkpoint identity. The rehearsal checks that unrelated update and backup requests fail, changed data remains in place, the host recovery epoch stays unchanged, and PostgreSQL restoration has not run.
 
@@ -54,7 +54,14 @@ The scheduler freeze case uses the signed baseline and its verified independent 
 
 For interruptions before an update checkpoint, the rehearsal first takes an independent manual backup of the populated fixture and verifies its manifest and component hashes. It restores that point through the privileged host CLI. For later interruptions, the rehearsal verifies the exact update checkpoint from the journal and authorizes its restoration with the scoped rollback code. Each explicit restore has its own operation ID and advances the epoch. In the backoff scenario the first explicit restore fails at PostgreSQL. The rehearsal observes reconciliation after restart with the fault removed and confirms it does not attempt restoration again. A new explicit authorization completes the restore.
 
-Every restored host reaches `http_ready` with `background_status=held`. The rehearsal checks the durable restore proofs, held background services, Redis queue quarantine, rejection of the previous Web session and API token, and new login with permitted reads and rejected business writes. It restarts the updater and confirms the hold persists. Reconciliation and resuming business work follow the separate recovery contract.
+Each source site holds an active task, a waiting delivery and a delayed Redis entry, so that a restore has unfinished work to deal with. What follows the restore depends on whether the site ran after the recovery point:
+
+- **It did not run**: interruptions at `upgrade`, `layout` and the restore backoff, where the stopped source containers are still there as evidence, and the `failed-upgrade` scenario. The site must return to `ready` in a new generation by itself, with its queued work, every background service and a passing `doctor`.
+- **It did, or this cannot be ruled out**: interruptions before the checkpoint, which restore a manual backup, an interruption at `candidate`, where the layout change already removed the source containers, interruptions from `switch` on, and the rollback of a successful upgrade. The site must reach `http_ready` with `background_status=held`. The rehearsal checks the durable restore proofs, held background services, Redis queue quarantine, permitted reads, rejected business writes, and that a restart keeps the hold. It then previews the reopening, confirms that the preview changes nothing and that another digest is refused, and applies the reviewed plan. After more than one scheduler minute the task must still be paused and the delivery failed without a single attempt.
+
+In both cases the previous Web session and API token must be rejected, and a new login must be able to store a record.
+
+The `failed-upgrade` scenario lets the migration step fail once. The updater must restore its own checkpoint and report `rolled_back` without a person. `failed-upgrade` and `upgrade` then run the upgrade again and require it to succeed.
 
 ## Online fixture scope
 
@@ -66,7 +73,7 @@ The release workflow publishes only the main candidate's `targets-source` and ap
 
 ## Review and publication
 
-Download `planned-acceptance-<run-id>/evidence-template.json`. The schema-2 evidence includes both container results and 30 installed-host results: upgrade, install, online, enrollment and 11 isolated crash cases on each architecture. Together with evidence assembly, the workflow has 33 required jobs. The gate checks each scenario's required case IDs, native architecture, candidate run and harness commit. Full diagnostic logs remain in the corresponding job artifact; the approval template carries the required results and evidence links.
+Download `planned-acceptance-<run-id>/evidence-template.json`. The schema-2 evidence includes both container results and 32 installed-host results: upgrade, failed upgrade, install, online, enrollment and 11 isolated crash cases on each architecture. Together with evidence assembly, the workflow has 35 required jobs. The gate checks each scenario's required case IDs, native architecture, candidate run and harness commit. Full diagnostic logs remain in the corresponding job artifact; the approval template carries the required results and evidence links.
 
 The template leaves release operator, security reviewer, and product owner approvals pending. Reviewers fill their own decisions after examining the artifacts. Store the approved evidence in the protected signing environment as described in [the release runbook](release-runbook.md).
 

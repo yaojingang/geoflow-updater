@@ -63,7 +63,15 @@ func renderTopology(template []byte, config instance.Config, slot string, instan
 		if !ok {
 			environment = map[string]any{}
 		}
-		if name != "web" {
+		switch name {
+		case "web":
+			service["networks"] = map[string]any{"app": nil, "edge": map[string]any{"aliases": []string{slot + "-web"}}}
+		case harnessService:
+			// It only talks to web in its own slot. Keep the database network and
+			// the application caches out of its reach.
+			service["user"] = "33:33"
+			service["networks"] = map[string]any{"app": nil}
+		default:
 			if name != "app" {
 				service["user"] = "33:33"
 			}
@@ -80,8 +88,6 @@ func renderTopology(template []byte, config instance.Config, slot string, instan
 			volumes, _ := service["volumes"].([]any)
 			service["volumes"] = append(volumes, filepath.Join(instanceDir, "slots", slot, "views")+":/var/www/html/bootstrap/cache/views")
 			service["networks"] = map[string]any{"app": nil, "data": nil}
-		} else {
-			service["networks"] = map[string]any{"app": nil, "edge": map[string]any{"aliases": []string{slot + "-web"}}}
 		}
 		service["environment"] = environment
 		if name == "init" {
@@ -144,6 +150,9 @@ http {
       add_header Cache-Control "public, immutable";
       add_header Access-Control-Allow-Origin "*";
     }
+    # Slot-internal callbacks go straight to web; they never cross this ingress,
+    # which would otherwise present every visitor as a private container address.
+    location ~ "^/(index\.php/)*internal/ai-harness(/|$)" { return 404; }
     location / {
       set $active_web %s-web;
       proxy_pass http://$active_web:80;

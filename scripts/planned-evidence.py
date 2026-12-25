@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 PLATFORMS = {'linux-amd64': 'x86_64', 'linux-arm64': 'aarch64'}
-SCOPE = 'protocol-5-maintenance-upgrade-explicit-held-restore-isolated-crashes-install-enrollment-and-online-fixture'
+SCOPE = 'protocol-5-maintenance-upgrade-restore-and-reopen-isolated-crashes-install-enrollment-and-online-fixture'
 CONTAINER_SCOPE = 'planned-container-contract-and-ingress'
 GITHUB_SECRET_LIMIT = 48_000
 CONTAINER_CHECKS = {'signed-image-identity', 'fresh-migrations', 'first-install', 'backfills',
@@ -15,10 +15,18 @@ CONTAINER_CHECKS = {'signed-image-identity', 'fresh-migrations', 'first-install'
                     'real-ingress-switch-and-stream'}
 HELD_CHECKS = {'protocol-5-redis-quarantined', 'protocol-5-background-held',
                'protocol-5-credentials-invalidated', 'protocol-5-read-only', 'protocol-5-hold-after-restart'}
-LEGACY_CHECKS = {'native-candidate-install', 'legacy-enrollment', 'official-310-baseline', 'session-login'}
+LEGACY_CHECKS = {'native-candidate-install', 'legacy-enrollment', 'official-signed-baseline', 'session-login'}
 PRE_CHECKPOINT = {'retain-assets', 'quiesce', 'scheduler-freeze', 'backup'}
-POST_CHECKPOINT = {'upgrade', 'layout', 'candidate', 'switch', 'workers', 'observe', 'recovery-backoff'}
-CRASH_CHECKS = LEGACY_CHECKS | HELD_CHECKS | {'maintenance-interruption-held', 'explicit-data-restore'}
+# A site that provably never ran after the recovery point reopens by itself. Any
+# other restore stays read-only until a host administrator applies the reviewed plan.
+UNCHANGED = {'upgrade', 'layout', 'recovery-backoff'}
+# The candidate starts after the containers of the old layout were removed, so
+# nothing shows whether someone started the site. The switch records that traffic
+# may be open before it runs its first command.
+UNPROVEN = {'candidate', 'switch', 'workers', 'observe'}
+UNCHANGED_CHECKS = {'unchanged-site-reopened', 'reopened-after-restart'}
+CONFIRMED_CHECKS = HELD_CHECKS | {'reopen-preview', 'confirmed-reopen'}
+CRASH_CHECKS = LEGACY_CHECKS | {'maintenance-interruption-held', 'explicit-data-restore'}
 HOST_CHECKS = {
     'enrollment': {'native-candidate-install', 'unmanaged-candidate-site', 'legacy-enrollment', 'session-login',
                    'same-sequence-enrollment', 'same-sequence-layout-conversion', 'restored-enrollment-legacy',
@@ -27,12 +35,16 @@ HOST_CHECKS = {
                'online-upgrade', 'online-http-session', 'online-queue-handover',
                'online-reverb-cross-slot', 'online-reverb-reconnect', 'online-switch-back-preserves-data'},
     'install': {'native-candidate-install', 'session-login', 'fresh-install-retry'},
-    'upgrade': LEGACY_CHECKS | HELD_CHECKS | {'session-after-upgrade', 'signed-upgrade', 'complete-backup-restore',
-                                            'restored-manual-rollback'},
-    **{'crash-' + stage: CRASH_CHECKS | {'crash-' + stage, 'restored-' + stage, 'manual-recovery-point'}
+    'upgrade': LEGACY_CHECKS | CONFIRMED_CHECKS | {'session-after-upgrade', 'signed-upgrade', 'complete-backup-restore',
+                                                 'restored-manual-rollback', 'upgrade-after-recovery'},
+    'failed-upgrade': LEGACY_CHECKS | {'restored-failed-upgrade', 'unchanged-site-reopened', 'failed-upgrade-recovered',
+                                       'upgrade-after-recovery'},
+    **{'crash-' + stage: CRASH_CHECKS | CONFIRMED_CHECKS | {'crash-' + stage, 'restored-' + stage, 'manual-recovery-point'}
        for stage in sorted(PRE_CHECKPOINT)},
-    **{'crash-' + stage: CRASH_CHECKS | {'crash-' + stage, 'restored-' + stage, 'update-recovery-point'}
-       for stage in sorted(POST_CHECKPOINT)},
+    **{'crash-' + stage: CRASH_CHECKS | UNCHANGED_CHECKS | {'crash-' + stage, 'restored-' + stage, 'update-recovery-point'}
+       for stage in sorted(UNCHANGED)},
+    **{'crash-' + stage: CRASH_CHECKS | CONFIRMED_CHECKS | {'crash-' + stage, 'restored-' + stage, 'update-recovery-point'}
+       for stage in sorted(UNPROVEN)},
 }
 HOST_CHECKS['crash-scheduler-freeze'].update({'legacy-scheduler-fixture', 'scheduler-frozen-at-interruption'})
 HOST_CHECKS['crash-recovery-backoff'].add('rollback-backoff-held')
@@ -70,7 +82,7 @@ def validate(evidence, candidate, approved=False):
         require(set(architecture['hosts']) == set(HOST_CHECKS), 'A required isolated host scenario is missing')
         for scenario, required in HOST_CHECKS.items():
             host = architecture['hosts'][scenario]
-            mode = 'upgrade' if scenario.startswith('crash-') else scenario
+            mode = 'upgrade' if scenario.startswith('crash-') or scenario == 'failed-upgrade' else scenario
             require(host['schema_version'] == 1 and host['platform'] == platform and
                     host['kernel_arch'] == kernel and host['mode'] == mode and
                     host['scenario'] == scenario and host['harness_commit'] == commit and
@@ -80,7 +92,8 @@ def validate(evidence, candidate, approved=False):
             ids = {check['id'] for check in checks}
             require(len(ids) == len(checks), 'A host check was reported more than once')
             require(required <= ids, 'Required host checks missing')
-            require('pre-checkpoint-resumed' not in ids and not {'manual-recovery-point', 'update-recovery-point'} <= ids,
+            require('pre-checkpoint-resumed' not in ids and not {'manual-recovery-point', 'update-recovery-point'} <= ids and
+                    not {'unchanged-site-reopened', 'confirmed-reopen'} <= ids,
                     'Recovery results contradict each other')
     if approved:
         for role in ['release_operator', 'security_reviewer', 'product_owner']:
@@ -102,7 +115,7 @@ def assemble(root, run_url, harness_commit):
         'schema_version': 2, 'candidate': candidate, 'harness_commit': harness_commit,
         'verification_scope': CONTAINER_SCOPE, 'installed_host_scope': SCOPE,
         'limitations': [
-            'Full restoration ends at HTTP readiness with background work held.',
+            'A restored site that ran after its recovery point stays read-only until a host administrator applies the reviewed plan.',
             'The online fixture uses identical application code. Production online pairs need separate compatibility acceptance.',
         ],
         'architectures': {},

@@ -39,7 +39,7 @@ Target compatibility currently defaults to `continuation=host_only`: existing si
 geoflow-updater request REQUEST_ID [--json]
 ```
 
-The command performs no mutation and returns a nonzero exit status for failed, rolled-back, recovery-required or background-held results. A full restore continues to report `background_status=held`; protocol v2 does not release quarantine or transition a restored instance to `ready`.
+The command performs no mutation and returns a nonzero exit status for failed, rolled-back, recovery-required or background-held results. `background_status` is `held` while a restored site waits for confirmation, and `ready` once it has returned to service. Protocol v2 has no action that releases the hold; use the host command in [Reopening a restored site](reopen-after-restore_en.md).
 
 ## Verification harness
 

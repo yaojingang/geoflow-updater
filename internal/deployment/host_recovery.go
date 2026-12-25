@@ -159,6 +159,10 @@ func (service *Service) resumeRecovered(ctx context.Context, config instance.Con
 	if err := service.startServices(ctx, infrastructureConfig(config), "postgres", "redis"); err != nil {
 		return err
 	}
+	// A recovery point brings back the ownership it was created with.
+	if err := service.ownStorage(ctx, config); err != nil {
+		return err
+	}
 	transaction := *a.State.TransactionID
 	if a.State.Phase == "validating" {
 		var verified recoveryReport
@@ -212,36 +216,7 @@ func (service *Service) resumeRecovered(ctx context.Context, config instance.Con
 
 func (service *Service) quarantineRedis(ctx context.Context, config instance.Config, a recoverycontrol.Authority) error {
 	control := service.recoveryControl()
-	dir := filepath.Join(control.StateDir, "recovery-control", config.ID, "scripts")
-	if err := safeDirectory(dir, 0755); err != nil {
-		return err
-	}
-	path := filepath.Join(dir, "recovery-redis.php")
-	if err := replaceContents(path, recoveryRedisScript, 0444); err != nil {
-		return err
-	}
-	arguments, err := service.runtimeArguments(config)
-	if err != nil {
-		return err
-	}
-	args := []string{"run", "--rm", "--no-deps", "--user", "33:33", "--entrypoint", "php", "-v", path + ":/run/geoflow-recovery-redis.php:ro", "init", "/run/geoflow-recovery-redis.php", a.State.Epoch}
-	var out boundedOutput
-	if err = service.runner().Run(ctx, nil, &out, "docker", append(arguments, args...)...); err != nil {
-		return fmt.Errorf("Redis quarantine failed: %w", err)
-	}
-	if out.exceeded {
-		return errors.New("Redis quarantine manifest exceeded limit")
-	}
-	var report struct {
-		SchemaVersion int               `json:"schema_version"`
-		Status        string            `json:"status"`
-		Epoch         string            `json:"epoch"`
-		Entries       []json.RawMessage `json:"entries"`
-	}
-	if json.Unmarshal(out.Bytes(), &report) != nil || report.SchemaVersion != 1 || report.Status != "pass" || report.Epoch != a.State.Epoch || report.Entries == nil {
-		return errors.New("invalid Redis quarantine evidence")
-	}
-	canonical, err := json.Marshal(report)
+	canonical, _, err := service.redisProgram(ctx, config, a.State.Epoch, "quarantine")
 	if err != nil {
 		return err
 	}
@@ -275,7 +250,7 @@ func (service *Service) requireRecoveryReady(id string) error {
 		return err
 	}
 	if a.State.Phase != "ready" {
-		return errors.New("recovery reconciliation is required before application changes or background work")
+		return errors.New("recovery reconciliation is required before application changes or background work; on the host, review geoflow-updater reopen --dry-run")
 	}
 	return nil
 }

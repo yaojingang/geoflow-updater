@@ -158,6 +158,31 @@ http.server.ThreadingHTTPServer(('0.0.0.0',80),Handler).serve_forever()
 	if origin := r.Header.Get("Access-Control-Allow-Origin"); origin != "*" {
 		t.Fatalf("retained asset CORS header = %q; sandbox theme previews with Origin:null require *", origin)
 	}
+	for path, want := range map[string]int{
+		"/internal/ai-harness/tools":            http.StatusNotFound,
+		"/internal/ai-harness":                  http.StatusNotFound,
+		"/internal//ai-harness/tools":           http.StatusNotFound,
+		"/x/../internal/ai-harness/tools":       http.StatusNotFound,
+		"/%69nternal/ai-harness/tools":          http.StatusNotFound,
+		"/index.php/internal/ai-harness/tools":  http.StatusNotFound,
+		"/internal/ai-harness-guide":            http.StatusOK,
+		"/articles/internal/ai-harness/article": http.StatusOK,
+	} {
+		request, err := http.NewRequest(http.MethodGet, base, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.URL.Opaque = path
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		if response.StatusCode != want {
+			t.Errorf("public request %s returned %d, want %d", path, response.StatusCode, want)
+		}
+	}
 	t.Log("100 continuous requests had no errors; old stream completed; new requests served green; retained asset remained available to sandbox theme previews")
 }
 

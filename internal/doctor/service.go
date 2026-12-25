@@ -491,6 +491,40 @@ func validateManagedDeployment(ctx context.Context, probe Probe, stateDir string
 		return fmt.Errorf("only %d of %d required containers are running", len(seen), len(containers))
 	}
 
+	return validateAddedServices(ctx, probe, composeArguments, config.ComposeFile)
+}
+
+// Releases before 3.3.1 do not declare these services, so an older managed site
+// keeps passing without them.
+func validateAddedServices(ctx context.Context, probe Probe, composeArguments []string, composePath string) error {
+	data, err := os.ReadFile(composePath)
+	if err != nil {
+		return err
+	}
+	var spec struct {
+		Services map[string]yaml.Node `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &spec); err != nil {
+		return err
+	}
+	for _, name := range []string{"generation-queue", "ai-quality-deadlines-queue", "harness"} {
+		if _, declared := spec.Services[name]; !declared {
+			continue
+		}
+		output, err := probe.CommandOutput(ctx, "docker", append(append([]string(nil), composeArguments...), "ps", "--all", "--format", "{{.State}}", name)...)
+		if err != nil {
+			return fmt.Errorf("inspect service %s: %w", name, err)
+		}
+		states := strings.Fields(output)
+		if len(states) == 0 {
+			return fmt.Errorf("required service %s is absent", name)
+		}
+		for _, state := range states {
+			if state != "running" {
+				return fmt.Errorf("service %s is %s", name, state)
+			}
+		}
+	}
 	return nil
 }
 

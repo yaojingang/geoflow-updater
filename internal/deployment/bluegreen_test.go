@@ -149,13 +149,27 @@ func TestOnlineReleaseAndFailuresPreserveDatabase(t *testing.T) {
 				t.Fatal("online release restored the database")
 			}
 			for _, cmd := range writes {
-				if strings.Contains(cmd, "pg_restore --exit-on-error") || strings.Contains(cmd, "artisan down") {
+				if strings.Contains(cmd, "pg_restore --exit-on-error") || strings.Contains(cmd, "artisan down") || strings.Contains(cmd, "chown") {
 					t.Fatal("online operation used maintenance/data restoration", cmd)
 				}
 			}
 			current, e := s.loadConfig("primary")
 			if e != nil {
 				t.Fatal(e)
+			}
+			if failure == "" {
+				started, switched := -1, -1
+				for i, cmd := range writes {
+					if strings.Contains(cmd, "slots/green/") && strings.HasSuffix(cmd, "app reverb web harness") && strings.Contains(cmd, " up ") {
+						started = i
+					}
+					if strings.Contains(cmd, "nginx -s reload") {
+						switched = i
+					}
+				}
+				if started < 0 || switched < started {
+					t.Fatalf("harness must be ready before traffic moves: started=%d switched=%d", started, switched)
+				}
 			}
 			if failure == "" && current.ActiveSlot != "green" || failure != "" && current.ActiveSlot != "blue" {
 				t.Fatalf("wrong active slot %+v", current)
@@ -218,7 +232,7 @@ func TestTopologySeparatesSlotsAndKeepsEveryDomainWorker(t *testing.T) {
 	}
 	apps := a["services"].(map[string]any)
 	infrastructure := b["services"].(map[string]any)
-	for _, name := range []string{"ai-quality-queue", "ai-quality-backfill-queue", "ai-optimization-queue", "queue", "knowledge-queue", "scheduler", "reverb", "app", "web", "init"} {
+	for _, name := range []string{"ai-quality-queue", "ai-quality-backfill-queue", "ai-quality-deadlines-queue", "ai-optimization-queue", "generation-queue", "harness", "queue", "knowledge-queue", "scheduler", "reverb", "app", "web", "init"} {
 		if apps[name] == nil {
 			t.Fatalf("lost %s", name)
 		}
