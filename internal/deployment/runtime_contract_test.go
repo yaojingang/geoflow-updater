@@ -64,6 +64,32 @@ func TestHarnessStopsOnTheSignalItHandles(t *testing.T) {
 	}
 }
 
+// Core answers harness callbacks on a second web port and refuses them on port 80.
+func TestHarnessCallsBackOnThePrivateWebPort(t *testing.T) {
+	if address := runtimeTopology(t)[harnessService].Environment["GEOFLOW_LARAVEL_INTERNAL_URL"]; address != "http://web:8081" {
+		t.Errorf("harness calls back on %q; Core only accepts http://web:8081", address)
+	}
+	template, err := os.ReadFile("../../assets/docker-compose.managed.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Services map[string]struct {
+			Ports []string `yaml:"ports"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(template, &document); err != nil {
+		t.Fatal(err)
+	}
+	for name, service := range document.Services {
+		for _, port := range service.Ports {
+			if name != "web" || !strings.HasSuffix(port, ":80") {
+				t.Errorf("%s publishes %q; only the web entrance on port 80 may reach the host", name, port)
+			}
+		}
+	}
+}
+
 func TestInstallCommandUsesRuntimeUser(t *testing.T) {
 	runner := &recordingRunner{}
 	service := Service{Runner: runner}

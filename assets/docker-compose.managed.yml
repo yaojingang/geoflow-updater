@@ -253,7 +253,8 @@ services:
     environment:
       GEOFLOW_HARNESS_HOST: "0.0.0.0"
       GEOFLOW_HARNESS_PORT: ${GEOFLOW_HARNESS_PORT:-3081}
-      GEOFLOW_LARAVEL_INTERNAL_URL: http://web
+      # web answers callbacks on 8081 only, inside the slot network. Never publish it.
+      GEOFLOW_LARAVEL_INTERNAL_URL: http://web:8081
     mem_limit: ${HARNESS_CONTAINER_MEMORY_LIMIT:-384m}
     # The image stops with SIGQUIT for PHP-FPM; this process only handles SIGTERM.
     stop_signal: SIGTERM

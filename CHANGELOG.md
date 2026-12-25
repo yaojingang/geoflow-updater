@@ -9,7 +9,7 @@ Paired with GEOFlow 3.3.1, release sequence 5. The updater protocol stays at 5.
 - The managed topology runs the services that GEOFlow 3.3.1 introduced:
   - `generation-queue` runs article, title and topic generation. `GEOFLOW_TASK_GENERATION_CONCURRENCY` sets the number of containers (default 2).
   - `ai-quality-deadlines-queue` handles quality inspection deadlines.
-  - `harness` is the optional AI workspace runtime. It starts idle and stays off until the site enables it. It joins the application network of its own slot only, without access to the database network or site files.
+  - `harness` is the optional AI workspace runtime. It starts idle and stays off until the site enables it. It joins the application network of its own slot only, without access to the database network or site files. It calls the application back on port 8081 of `web`, which is never published, and needs no private outbound exception.
 - `harness` starts with web and PHP before traffic moves, and is the first service to drain.
 - The preview reports problems that would stop the upgrade halfway, while the site is still open:
   - `GEOFLOW_OUTBOUND_PRIVATE_TARGETS` is set, or `GEOFLOW_LEGACY_IMAGE_PATH_INPUT` is enabled;

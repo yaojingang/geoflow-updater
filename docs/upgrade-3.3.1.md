@@ -85,7 +85,24 @@ sudo docker exec -u 33:33 "$APP" php artisan geoflow:security-audit
 
 ## 启用 AI 工作台运行时
 
-`harness` 默认关闭，升级不会改变这一点。启用方法以 Core 文档为准。它需要的内网例外会使以后的升级预检被拒绝，届时按上面的步骤处理。
+`harness` 默认关闭，升级不会改变这一点。升级到 3.3.1 之后，可以这样启用：
+
+1. 按 Core [生产部署说明](https://github.com/yaojingang/GEOFlow/blob/main/docs/deployment/DEPLOYMENT.md)的“启用 AI 管家运行时”，在 `.env.prod` 中填写四项设置。
+2. 创建一次备份，让新设置生效。受管站点用这条命令代替 Core 文档中的 `up` 命令，原因见[上文](#设置了-geoflow_outbound_private_targets)。备份期间站点短暂停止。
+
+   ```bash
+   sudo geoflow-updater backup --instance primary
+   ```
+
+3. 查看运行时日志。出现 `listening on http://0.0.0.0:3081` 表示已启动，出现 `standing by idle` 表示没有读到密钥。
+
+   ```bash
+   sudo docker logs --tail 5 "$(sudo docker ps -q --filter label=com.docker.compose.service=harness | head -n 1)"
+   ```
+
+4. 在 AI 工作台提问，确认能够回答。
+
+`harness` 不需要内网例外，不要把它写入 `GEOFLOW_OUTBOUND_PRIVATE_TARGETS`，启用后也不影响以后的升级预检。它通过 `web` 容器的 8081 端口回调应用，这个端口只在容器网络内使用，不要发布到宿主机。
 
 ## 升级失败
 

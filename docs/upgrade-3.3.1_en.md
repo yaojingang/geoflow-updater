@@ -85,7 +85,24 @@ This corresponds to `security_audit`. The preview lists the codes and counts. Ru
 
 ## Enabling the AI workspace runtime
 
-`harness` is off by default and the upgrade does not change that. Follow the Core documentation to enable it. It needs a private outbound exception, so later previews are rejected until you follow the steps above.
+`harness` is off by default and the upgrade does not change that. To enable it once the site runs 3.3.1:
+
+1. Fill in the four settings in `.env.prod` that the Core [deployment guide](https://github.com/yaojingang/GEOFlow/blob/main/docs/deployment/DEPLOYMENT.md) (Chinese) lists under “启用 AI 管家运行时”.
+2. Create a backup to apply them. On a managed site this replaces the `up` command in the Core guide, for the reason given [above](#geoflow_outbound_private_targets-is-set). The site stops briefly while it runs.
+
+   ```bash
+   sudo geoflow-updater backup --instance primary
+   ```
+
+3. Check the runtime log. `listening on http://0.0.0.0:3081` means it started; `standing by idle` means it found no secret.
+
+   ```bash
+   sudo docker logs --tail 5 "$(sudo docker ps -q --filter label=com.docker.compose.service=harness | head -n 1)"
+   ```
+
+4. Ask a question in the AI workspace and confirm that it answers.
+
+`harness` needs no private outbound exception. Leave it out of `GEOFLOW_OUTBOUND_PRIVATE_TARGETS`; enabling it does not affect later previews. It calls the application back on port 8081 of the `web` container. That port is for the container network only, so do not publish it on the host.
 
 ## If the upgrade fails
 
